@@ -78,7 +78,7 @@ def _class_id(links):
         for key, value in parse_qsl(urlsplit(href).query, keep_blank_values=True):
             if key in {"turma", "c"}:
                 ids.add(value)
-    if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,9}", next(iter(ids))):
+    if len(ids) != 1 or not re.fullmatch(r"[1-9]\d{0,9}", next(iter(ids)), re.ASCII):
         raise ValueError("A grade não identifica a turma de forma única.")
     return next(iter(ids))
 
@@ -99,24 +99,37 @@ def schedule_from_observation(value, year=2026):
         class_id = _class_id(block.get("links") if type(block.get("links")) is list else [None])
         if class_id in grids:
             raise ValueError("Turma repetida na grade.")
-        if block.get("days") != list(WEEKDAYS):
-            raise ValueError("Os dias da grade não são segunda a sexta.")
-        rows = block.get("rows")
-        if type(rows) is not list or not 1 <= len(rows) <= 6:
-            raise ValueError("As aulas da grade não estão entre a 1ª e a 6ª.")
-        lessons = []
-        for slot, row in enumerate(rows, start=1):
-            if (type(row) is not list or len(row) != 6 or type(row[0]) is not dict
-                    or row[0].get("position") != str(slot)):
-                raise ValueError("Uma linha da grade não corresponde à estrutura reconhecida.")
-            for weekday, cell in enumerate(row[1:], start=1):
-                if type(cell) is not dict or type(cell.get("names")) is not list:
-                    raise ValueError("Uma aula da grade não corresponde à estrutura reconhecida.")
-                if cell.get("free") is True and not cell["names"]:
-                    continue
-                if (cell.get("free") is not False or len(cell["names"]) != 1 or type(cell["names"][0]) is not str
-                        or not 1 <= len(cell["names"][0]) <= MAX_SUBJECT):
-                    raise ValueError("Uma aula da grade não tem uma única disciplina reconhecida.")
-                lessons.append({"weekday": weekday, "slot": slot, "subject": cell["names"][0]})
+        lessons = _block_lessons(block)
         grids[class_id] = {"title": " ".join(block["title"].split()), "lessons": lessons}
     return grids
+
+
+def _block_lessons(block):
+    """[{'weekday', 'slot', 'subject'}] of one class's table, free positions left out."""
+    if block.get("days") != list(WEEKDAYS):
+        raise ValueError("Os dias da grade não são segunda a sexta.")
+    rows = block.get("rows")
+    if type(rows) is not list or not 1 <= len(rows) <= 6:
+        raise ValueError("As aulas da grade não estão entre a 1ª e a 6ª.")
+    lessons = []
+    for slot, row in enumerate(rows, start=1):
+        if (type(row) is not list or len(row) != 6 or type(row[0]) is not dict
+                or row[0].get("position") != str(slot)):
+            raise ValueError("Uma linha da grade não corresponde à estrutura reconhecida.")
+        for weekday, cell in enumerate(row[1:], start=1):
+            subject = _cell_subject(cell)
+            if subject is not None:
+                lessons.append({"weekday": weekday, "slot": slot, "subject": subject})
+    return lessons
+
+
+def _cell_subject(cell):
+    """The lesson's subject; None for a free position ("VAGA")."""
+    if type(cell) is not dict or type(cell.get("names")) is not list:
+        raise ValueError("Uma aula da grade não corresponde à estrutura reconhecida.")
+    if cell.get("free") is True and not cell["names"]:
+        return None
+    if (cell.get("free") is not False or len(cell["names"]) != 1 or type(cell["names"][0]) is not str
+            or not 1 <= len(cell["names"][0]) <= MAX_SUBJECT):
+        raise ValueError("Uma aula da grade não tem uma única disciplina reconhecida.")
+    return cell["names"][0]

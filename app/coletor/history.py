@@ -42,6 +42,23 @@ KINDS = {'activated', 'paused', 'resumed', 'collection-started', 'class-sent', '
          'report-paused', 'report-resumed'}
 
 
+def _short_text(value, size):
+    return ' '.join(value.split())[:size] if isinstance(value, str) else ''
+
+
+def _notice_fields(notices):
+    """{'notices', 'noticeTotal'} of an incidents-sent entry; empty when no notice has a reason."""
+    if not isinstance(notices, list) or not notices:
+        return {}
+    kept = [{'name': _short_text(n.get('name'), 120), 'classLabel': _short_text(n.get('classLabel'), 80),
+             'incident': _short_text(n.get('incident'), 12), 'reason': _short_text(n.get('reason'), 160),
+             'sent': n.get('sent') is True}
+            for n in notices if isinstance(n, dict) and _short_text(n.get('reason'), 160)]
+    if not kept:
+        return {}
+    return {'notices': kept[:MAX_NOTICES], 'noticeTotal': len(kept)}
+
+
 class CollectorHistory:
     def __init__(self, directory=None, *, clock=time.time):
         self.path = (Path(directory) if directory is not None else user_settings_directory()) / 'collector-history.jsonl'
@@ -84,15 +101,12 @@ class CollectorHistory:
         # A class's diary was the same as last sent: only the short message went.
         if unchanged is True: entry['unchanged'] = True
         # Incidents the Smecel shows out of shape (incidents-sent only): who, where, which and why.
-        if kind == 'incidents-sent' and isinstance(notices, list) and notices:
-            text = lambda value, size: ' '.join(value.split())[:size] if isinstance(value, str) else ''
-            kept = [{'name': text(n.get('name'), 120), 'classLabel': text(n.get('classLabel'), 80),
-                     'incident': text(n.get('incident'), 12), 'reason': text(n.get('reason'), 160),
-                     'sent': n.get('sent') is True}
-                    for n in notices if isinstance(n, dict) and text(n.get('reason'), 160)]
-            if kept:
-                entry['notices'] = kept[:MAX_NOTICES]
-                entry['noticeTotal'] = len(kept)
+        if kind == 'incidents-sent':
+            entry.update(_notice_fields(notices))
+        self._store(entry)
+
+    def _store(self, entry):
+        """Writes the entry with its own 'at'; an error writing is left silent."""
         with self._lock:
             try:
                 # O(1) per event: append one line. The whole file is rewritten
