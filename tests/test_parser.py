@@ -250,8 +250,9 @@ class AnnualParserTests(unittest.TestCase):
         self.assertIn("DUPLICATE_RECORD", {i.code for i in validate_for_transmission(duplicate, self.mapping()).issues})
 
     def test_synthetic_payload_is_forbidden_even_with_complete_mapping(self):
+        mapping = self.mapping()
         with self.assertRaisesRegex(ValueError, "SYNTHETIC_TRANSMISSION_FORBIDDEN"):
-            build_safe_payload(self.clean, self.mapping())
+            build_safe_payload(self.clean, mapping)
 
     def test_forged_source_label_and_receipt_cannot_authorize_prototype(self):
         forged = replace(self.clean, source_format="smecel-annual-v1")
@@ -259,8 +260,9 @@ class AnnualParserTests(unittest.TestCase):
         result = validate_for_transmission(forged, self.mapping(forged))
         self.assertFalse(result.allowed)
         self.assertIn("SOURCE_PROVENANCE_REQUIRED", {i.code for i in result.issues})
+        mapping = self.mapping(forged)
         with self.assertRaisesRegex(ValueError, "TRANSMISSION_DISABLED"):
-            build_safe_payload(forged, self.mapping(forged))
+            build_safe_payload(forged, mapping)
 
     def test_real_shape_is_previewed_but_provenance_remains_blocked(self):
         raw = re.sub(r' data-(?:report|class-id|year|student-count|student-row|report-end)="[^"]*"', '', self.clean_html)

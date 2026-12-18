@@ -88,7 +88,7 @@ def installed_folder(root):
 
 def read_manifest(data):
     try: value = json.loads(data.decode('utf-8'))
-    except (UnicodeDecodeError, ValueError): raise UpdateError('bad-manifest') from None
+    except ValueError: raise UpdateError('bad-manifest') from None  # UnicodeDecodeError included.
     if not isinstance(value, dict) or set(value) != {'versao', 'arquivo', 'sha256', 'tamanho'}:
         raise UpdateError('bad-manifest')
     parse_version(value['versao'])
@@ -102,7 +102,7 @@ def read_manifest(data):
 def check_publisher(data, manifest):
     """The Release of this version was made, and its two files uploaded, by the publishing workflow."""
     try: release = json.loads(data.decode('utf-8'))
-    except (UnicodeDecodeError, ValueError): raise UpdateError('bad-release') from None
+    except ValueError: raise UpdateError('bad-release') from None  # UnicodeDecodeError included.
     if not isinstance(release, dict) or release.get('tag_name') != f"v{manifest['versao']}" or release.get('draft') is not False:
         raise UpdateError('bad-release')
     if not isinstance(release.get('author'), dict) or release['author'].get('login') != PUBLISHER:
@@ -122,22 +122,33 @@ def _connect(host):
     return http.client.HTTPSConnection(host, timeout=TIMEOUT_SECONDS)
 
 
+def _allowed_url(url):
+    """The parts of url when it is HTTPS on an allowed GitHub host (default port), else UpdateError."""
+    parts = urlsplit(url)
+    if parts.scheme != 'https' or parts.hostname not in ALLOWED_HOSTS or parts.port not in {None, 443}:
+        raise UpdateError('host-not-allowed')
+    return parts
+
+
+def _get(connection, parts):
+    """Send the GET and return the response; a network failure closes the connection."""
+    try:
+        path = parts.path + (f'?{parts.query}' if parts.query else '')
+        connection.request('GET', path, headers={'User-Agent': 'Coletor-atualizacao', 'Accept': '*/*'})
+        return connection.getresponse()
+    except (OSError, http.client.HTTPException):
+        connection.close()
+        raise UpdateError('network') from None
+
+
 def open_download(url, connect=_connect, redirects=4):
     """GET over HTTPS following redirects only between the allowed GitHub hosts.
 
     Returns (connection, response); the caller reads the body and closes the connection."""
     for _ in range(redirects + 1):
-        parts = urlsplit(url)
-        if parts.scheme != 'https' or parts.hostname not in ALLOWED_HOSTS or parts.port not in {None, 443}:
-            raise UpdateError('host-not-allowed')
+        parts = _allowed_url(url)
         connection = connect(parts.hostname)
-        try:
-            path = parts.path + (f'?{parts.query}' if parts.query else '')
-            connection.request('GET', path, headers={'User-Agent': 'Coletor-atualizacao', 'Accept': '*/*'})
-            response = connection.getresponse()
-        except (OSError, http.client.HTTPException):
-            connection.close()
-            raise UpdateError('network') from None
+        response = _get(connection, parts)
         if response.status in {301, 302, 303, 307, 308}:
             location = response.getheader('Location')
             connection.close()
@@ -295,7 +306,7 @@ def power_ok():
     status = Status()
     if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)): return True
     on_battery = status.ACLineStatus == 0
-    percent = status.BatteryLifePercent  # 255 = unknown
+    percent = status.BatteryLifePercent  # 255 means unknown.
     return not on_battery or (percent != 255 and percent >= BATTERY_MINIMUM)
 
 
