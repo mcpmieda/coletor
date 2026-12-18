@@ -11,9 +11,12 @@ concurrency:
   group: preview-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  verify:
+  # The Linux checks run as parallel parts, side by side with the Windows job (which no longer
+  # waits for them). "verify" stays the single required gate: it passes only if every part passed.
+  python-static:
+    name: Python lint, secrets and dependency audit
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,13 +25,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
       - name: Install analysis tools (development only)
-        run: python -m pip install ruff==0.14.0 bandit==1.9.4 pip-audit==2.9.0 coverage==7.10.7
+        run: python -m pip install ruff==0.14.0 bandit==1.9.4 pip-audit==2.9.0
       - name: Python lint and selected security rules
         run: |
           ruff check app scripts tests --select E9,F63,F7,F82
@@ -51,12 +49,42 @@ jobs:
           pip-audit --disable-pip --no-deps -r requirements-windows-build.txt
           pip-audit --disable-pip --no-deps -r requirements-windows-portable.txt
           pip-audit -r requirements-test.txt
+  python-tests:
+    name: Python tests and coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # Same tool set the tests always ran beside, so no test meets a different environment.
+      - name: Install analysis tools (development only)
+        run: python -m pip install ruff==0.14.0 bandit==1.9.4 pip-audit==2.9.0 coverage==7.10.7
       - name: Generate synthetic fixture
         run: python scripts/generate_fixture.py
       - name: Parser, validation and local security checks
         run: |
           PYTHONPATH=app coverage run --source=app/coletor -m unittest discover -s tests -v
           coverage report --include="*/parser.py,*/validation.py,*/local_settings.py,*/class_catalog.py,*/class_selection.py,*/manual_session.py" --fail-under=80
+  ui-checks:
+    name: Interface audit, lint, tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
       - name: Install UI dependencies
         working-directory: ui
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -72,6 +100,29 @@ jobs:
           npm run lint
           npm test
           npm run build
+  ui-smoke:
+    name: Synthetic UI smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the interface the preview server serves
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Generate synthetic fixture
+        run: python scripts/generate_fixture.py
       - name: Install browser test dependencies
         run: |
           python -m pip install -r requirements-test.txt
@@ -88,8 +139,27 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
+  verify:
+    # The required check on main: one name, whatever the number of parts.
+    needs: [python-static, python-tests, ui-checks, ui-smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every Linux part passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            if [ "$result" != "success" ]; then
+              echo "::error::A verification part did not pass (${result})."
+              exit 1
+            fi
+          done
   windows-portable:
-    needs: verify
+    # Starts at once, beside the Linux parts. A Release still needs the whole workflow to pass
+    # (publish-installer.yml), so nothing is published unless "verify" passes too.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: windows-2022
     timeout-minutes: 25
@@ -112,12 +182,11 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: ui/package-lock.json
+      # Lint and the interface tests run once, in "Interface audit, lint, tests and build" (Linux).
       - name: Build interface
         working-directory: ui
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run lint
-          npm test
           npm run build
       - name: Install hash-locked build dependencies
         run: python -m pip install --require-hashes -r requirements-windows-build.txt
