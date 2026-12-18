@@ -48,7 +48,8 @@ def inspect(tray):
         from System.Reflection import BindingFlags
         flags = BindingFlags.Instance | BindingFlags.NonPublic
         field = tray._notify.GetType().GetField("added", flags) or tray._notify.GetType().GetField("iconAdded", flags)
-        if field is None: smoke.fail("notify_icon_registration_field_missing")
+        # Same as smoke.fail(), written as a raise so the analyzer sees that field is never None below.
+        if field is None: raise smoke.SmokeFailure("notify_icon_registration_field_missing")
         data.update(registered=bool(field.GetValue(tray._notify)), visible=bool(tray._notify.Visible),
                     window_visible=bool(tray._form.Visible), activity=tray._current_activity,
                     timer=bool(tray._timer.Enabled), icon=tray._last_icon,
