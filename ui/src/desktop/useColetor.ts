@@ -26,7 +26,7 @@ export const inProgressOf = (status: Partial<Status> | null) =>
 
 /** Opens from the local snapshot at once, then keeps the live status fresh. */
 export function useColetor(): ColetorState {
-  const [status, setLiveStatus] = useState<Status | null>(null);
+  const [liveStatus, setLiveStatus] = useState<Status | null>(null);
   const [cached, setCached] = useState(true);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [inProgress, setInProgress] = useState({ run: false, report: false });
@@ -40,6 +40,17 @@ export function useColetor(): ColetorState {
   const stamp = useRef(0);
   const newest = useRef<number | null>(null);
   const setStatus = useCallback((next: Status) => { stamp.current++; setLiveStatus(next); }, []);
+  // A poll's history (refresh below; it only touches refs and state setters, the same at every render).
+  const takeHistory = (live: Status, entries: HistoryEntry[], after: number | null) => {
+    const { run, report } = inProgressOf(live);
+    setInProgress(current => (current.run === run && current.report === report ? current : { run, report }));
+    // Only what is new since the last poll; the same array when nothing is.
+    const fresh = after === null ? entries : entries.filter(e => e.at > after);
+    if (fresh.length || after === null) {
+      newest.current = Math.max(after ?? 0, ...fresh.map(e => e.at));
+      setHistory(current => (after === null ? fresh : [...fresh, ...current].slice(0, HISTORY_LIMIT)));
+    }
+  };
 
   const refresh = useCallback(async () => {
     if (!native()) return;
@@ -54,16 +65,7 @@ export function useColetor(): ColetorState {
       if (!mounted.current) return;
       if (stamp.current === started) setLiveStatus(live);
       setCached(false); setError('');
-      if (recent) {
-        const { run, report } = inProgressOf(live);
-        setInProgress(current => (current.run === run && current.report === report ? current : { run, report }));
-        // Only what is new since the last poll; the same array when nothing is.
-        const fresh = after === null ? recent.entries : recent.entries.filter(e => e.at > after);
-        if (fresh.length || after === null) {
-          newest.current = Math.max(after ?? 0, ...fresh.map(e => e.at));
-          setHistory(current => (after === null ? fresh : [...fresh, ...current].slice(0, HISTORY_LIMIT)));
-        }
-      }
+      if (recent) takeHistory(live, recent.entries, after);
     } catch (e) {
       // The check ended, without an answer: the panel says "não confirmado", not "verificando" forever.
       if (mounted.current) { setCached(false); setError(e instanceof Error ? e.message : 'Não foi possível verificar a coleta.'); }
@@ -91,7 +93,7 @@ export function useColetor(): ColetorState {
     return () => { mounted.current = false; };
   }, [refresh]);
 
-  const collecting = status?.state === 'collecting' || status?.preparing === true;
+  const collecting = liveStatus?.state === 'collecting' || liveStatus?.preparing === true;
   // Each refresh asks the Ecossistema: while nothing is being collected the window asks once a minute,
   // and not at all while it is hidden in the tray (ecossistema#1450, finding 7). The tray has its
   // own signal: WebView2 keeps the document "visible" there.
@@ -102,5 +104,5 @@ export function useColetor(): ColetorState {
     return () => { clearInterval(timer); stop(); };
   }, [refresh, collecting]);
 
-  return { status, cached, history, inProgress, prefs, error, version, refresh, setStatus, setPrefs };
+  return { status: liveStatus, cached, history, inProgress, prefs, error, version, refresh, setStatus, setPrefs };
 }

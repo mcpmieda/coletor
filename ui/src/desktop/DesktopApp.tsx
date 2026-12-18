@@ -25,22 +25,31 @@ function foxMood(state: ColetorState, runs: Run[]): FoxMood {
   if (s?.state === 'collecting') return 'running';
   if (s?.localPaused || s?.settings?.paused) return 'paused';
   const last = runs.find(r => r.status !== 'running');
-  // Only a clean run is celebrated; partial or failed runs are a problem, a run
-  // with students to reconcile or a stopped one just leaves the fox calm.
-  if (last && Date.now() / 1000 - (last.finished ?? last.started) < 90)
-    return last.status === 'ok' ? 'ok' : last.status === 'error' || last.status === 'partial' ? 'error' : 'idle';
+  if (last && Date.now() / 1000 - (last.finished ?? last.started) < 90) return lastRunMood(last.status);
   if (s?.state === 'error' || s?.state === 'login-required') return 'error';
   return 'idle';
 }
 
+// Only a clean run is celebrated; partial or failed runs are a problem, a run
+// with students to reconcile or a stopped one just leaves the fox calm.
+function lastRunMood(status: Run['status']): FoxMood {
+  if (status === 'ok') return 'ok';
+  return status === 'error' || status === 'partial' ? 'error' : 'idle';
+}
+
+/** The dot color and the words of the line under the fox. */
+function serviceState(s: ColetorState['status']): [string, string] {
+  if (!s) return ['bg-default', 'Abrindo…'];
+  if (!s.active) return ['bg-danger', 'Coleta desligada'];
+  if (s.localPaused || s.settings?.paused) return ['bg-warning', 'Pausada'];
+  if (s.state === 'collecting') return ['bg-accent', 'Coletando agora'];
+  if (s.code === 'ACCESS_UNAVAILABLE') return ['bg-warning', 'Sem conexão, tentando de novo'];
+  return ['bg-success', 'Coleta automática ativa'];
+}
+
 function ServiceLine({ state }: Readonly<{ state: ColetorState }>) {
   const s = state.status;
-  const [color, text] = !s ? ['bg-default', 'Abrindo…']
-    : !s.active ? ['bg-danger', 'Coleta desligada']
-    : s.localPaused || s.settings?.paused ? ['bg-warning', 'Pausada']
-    : s.state === 'collecting' ? ['bg-accent', 'Coletando agora']
-    : s.code === 'ACCESS_UNAVAILABLE' ? ['bg-warning', 'Sem conexão, tentando de novo']
-    : ['bg-success', 'Coleta automática ativa'];
+  const [color, text] = serviceState(s);
   return (
     <div className="mt-2 flex items-center gap-2 px-2 text-xs text-muted">
       <span className={`size-2 rounded-full ${color}`} />

@@ -4,9 +4,14 @@ export type FoxMood = 'idle' | 'running' | 'ok' | 'error' | 'paused' | 'sleep' |
 
 const hour = () => new Date().getHours();
 
+function greeting(): string {
+  if (hour() < 12) return 'Bom dia! A frequência está comigo.';
+  return hour() < 18 ? 'Boa tarde! Sigo de olho no Smecel.' : 'Boa noite! Amanhã tem mais chamada.';
+}
+
 const POOLS: Record<FoxMood, (string | (() => string))[]> = {
   idle: [
-    () => (hour() < 12 ? 'Bom dia! A frequência está comigo.' : hour() < 18 ? 'Boa tarde! Sigo de olho no Smecel.' : 'Boa noite! Amanhã tem mais chamada.'),
+    greeting,
     'Eu entro no Smecel sozinha nos horários da agenda.',
     'Dica: em Tarefas dá para mudar os horários de coleta.',
     'Turma nova no Smecel? Eu pego sozinha.',

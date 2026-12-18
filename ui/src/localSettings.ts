@@ -40,7 +40,7 @@ export async function initializeLocalSettings(): Promise<void> {
   try {
     if (!nativeBridge()) await bridgeReady(() => !!nativeBridge(), 8000);
     bridge = nativeBridge();
-    if (!bridge) throw new Error();
+    if (!bridge) throw new Error('O Coletor não terminou de abrir.');
     const result = await bridge.get_local_settings();
     cached = accept(result);
     notice = 'notice' in result ? result.notice ?? '' : '';

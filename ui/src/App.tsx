@@ -50,7 +50,10 @@ export default function App() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const tray = useDesktopTray(busy ? 'reading' : error ? 'error' : 'idle');
+  let trayActivity: 'reading' | 'error' | 'idle' = 'idle';
+  if (busy) trayActivity = 'reading';
+  else if (error) trayActivity = 'error';
+  const tray = useDesktopTray(trayActivity);
   const [classId, setClassId] = useState('TESTE-A');
   const [year, setYear] = useState('2026');
   const [view, setView] = useState<View>('preview');
