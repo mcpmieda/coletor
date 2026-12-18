@@ -279,8 +279,10 @@ class ProtectedLoginTests(unittest.TestCase):
         self.storage.save_session({'cookies': [], 'origins': []})
         driver = Catalog(SYNTHETIC_LOGIN['password'])
         source_directory = tempfile.TemporaryDirectory(); self.addCleanup(source_directory.cleanup)
+        source = ManualSession(lambda: driver, source_directory.name)
+        reopened = self.reopened(NEW_DEVICE, 1)
         with self.assertRaisesRegex(SessionError, 'SOURCE_LOGIN_REQUIRED'):
-            ManualSession(lambda: driver, source_directory.name).operational_catalog(self.reopened(NEW_DEVICE, 1))
+            source.operational_catalog(reopened)
         self.assertIsNone(driver.opened)
 
     def test_session_errors_that_are_not_an_earlier_authorization_still_show(self):
@@ -380,14 +382,16 @@ class SmecelSignInTests(unittest.TestCase):
 
     def test_refused_password_is_not_retried_in_a_loop(self):
         driver = Catalog('another-password')
+        source, storage = self.session(driver), Storage(SYNTHETIC_LOGIN)
         with self.assertRaisesRegex(SessionError, 'SOURCE_LOGIN_FAILED'):
-            self.session(driver).operational_catalog(Storage(SYNTHETIC_LOGIN))
+            source.operational_catalog(storage)
         self.assertEqual(driver.logins, 1)
 
     def test_without_saved_login_or_session_a_person_is_needed(self):
         driver = Catalog(SYNTHETIC_LOGIN['password'])
+        source, storage = self.session(driver), Storage(None)
         with self.assertRaisesRegex(SessionError, 'SOURCE_LOGIN_REQUIRED'):
-            self.session(driver).operational_catalog(Storage(None))
+            source.operational_catalog(storage)
         self.assertIsNone(driver.opened)
 
 
