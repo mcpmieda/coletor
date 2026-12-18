@@ -15,7 +15,8 @@ const MODES: { id: PeriodDraft['mode']; label: string }[] = [
 ];
 const sameSchedule = (a: SharedSchedule | null, b: SharedSchedule) => a !== null && a.timezone === b.timezone && a.rules.length === b.rules.length &&
   a.rules.every(rule => { const other = b.rules.find(r => r.weekday === rule.weekday && r.shift === rule.shift);
-    return other && other.enabled === rule.enabled && other.recheck === rule.recheck && JSON.stringify(other.times) === JSON.stringify(rule.times); });
+    if (!other) return false;
+    return other.enabled === rule.enabled && other.recheck === rule.recheck && JSON.stringify(other.times) === JSON.stringify(rule.times); });
 
 /** Mounted while open: it edits the agenda as saved at that moment, whatever a later poll brings. */
 export default function ScheduleEditor({ status, history = [], onClose, onSaved }: Readonly<{
@@ -37,11 +38,13 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
   const candidate = perRule ? { ...rulesDraft, timezone: draft.timezone } : toShared(draft);
   const unchanged = sameSchedule(source, candidate);
   const zoneChanged = !!source && source.timezone !== draft.timezone;
-  const problem = incomplete ? 'Preencha ou remova o horário incompleto.' :
-    unchanged && (perRule || draft.initial === draftSignature(draft)) ? null :
-      (perRule ? sharedScheduleProblem(candidate) : draftProblem(draft))
+  let problem: string | null = null;
+  if (incomplete) problem = 'Preencha ou remova o horário incompleto.';
+  else if (!unchanged || !(perRule || draft.initial === draftSignature(draft))) {
+    problem = (perRule ? sharedScheduleProblem(candidate) : draftProblem(draft))
       // Never together with the student report (owner decision 29/10/2026), by the real run lengths.
       ?? reportClash(status?.settings?.reportSchedule, candidate, reportMinutes(history), frequencyMinutes(history));
+  }
   const blocked = !!problem || (zoneChanged && !zoneConfirmed) || baseRevision === null;
   const perDay = Math.max(...Array.from({ length: 7 }, (_, weekday) => new Set(candidate.rules.filter(r => r.enabled && r.weekday === weekday).flatMap(r => [...r.times, ...(r.recheck ? [r.recheck] : [])])).size));
   const rule = rulesDraft.rules[ruleIndex];
@@ -59,7 +62,8 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
       notify.success('Agenda salva para todos os computadores da escola'); onSaved(saved);
     } catch (e) {
       const code = (e as Error & { code?: string }).code;
-      setError(code === 'revision-conflict' ? 'A agenda mudou em outro computador. Feche e abra de novo para ver a versão atual.' : (e instanceof Error ? e.message : 'Não foi possível salvar.'));
+      if (code === 'revision-conflict') setError('A agenda mudou em outro computador. Feche e abra de novo para ver a versão atual.');
+      else setError(e instanceof Error ? e.message : 'Não foi possível salvar.');
     } finally { setSaving(false); }
   }
   return <TimeValidationContext.Provider value={reportTime}><Modal.Backdrop isOpen onOpenChange={v => !v && !saving && onClose()} variant="blur">
@@ -74,11 +78,11 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
             <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control><Checkbox.Content>Confirmo a alteração do fuso e dos horários de execução.</Checkbox.Content>
           </Checkbox>}
         </Section>
-        {perRule ? <>
-          <Section title="Dia e turno">
+        {/* Either editor puts its section here (React keeps it when switching); the preset's other parts follow. */}
+        {perRule ? <Section title="Dia e turno">
             <Select fullWidth value={String(ruleIndex)} onChange={key => key != null && setRuleIndex(Number(key))}>
               <Label>Dia e turno</Label><Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
-              <Select.Popover><ListBox>{rulesDraft.rules.map((r, index) => <ListBox.Item key={String(index)} id={String(index)}
+              <Select.Popover><ListBox>{rulesDraft.rules.map((r, index) => <ListBox.Item key={`${r.weekday}:${r.shift}`} id={String(index)}
                 textValue={`${DAY_NAMES[editorDay(r.weekday)]} · ${r.shift === 'matutino' ? 'Matutino' : 'Vespertino'}`}>
                 {DAY_NAMES[editorDay(r.weekday)]} · {r.shift === 'matutino' ? 'Matutino' : 'Vespertino'}<ListBox.ItemIndicator />
               </ListBox.Item>)}</ListBox></Select.Popover>
@@ -86,9 +90,7 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
             <SwitchRow label="Coletas automáticas neste turno" value={rule.enabled} onChange={enabled => setRule({ enabled })} />
             <TimeRows key={ruleIndex} values={rule.times} onChange={times => setRule({ times })} />
             <TimeInput key={`recheck-${ruleIndex}`} label="Conferência do turno (opcional)" value={rule.recheck ?? ''} onChange={value => setRule({ recheck: value || null })} />
-          </Section>
-        </> : <>
-          <Section title="Repetição">
+          </Section> : <Section title="Repetição">
             <Select value={draft.mode} onChange={key => key != null && set({ mode: key as PeriodDraft['mode'] })} fullWidth>
               <Label>Quando coletar</Label><Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
               <Select.Popover><ListBox>{MODES.map(mode => <ListBox.Item key={mode.id} id={mode.id} textValue={mode.label}>
@@ -103,9 +105,10 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
             {draft.mode !== 'off' && <div className="flex flex-col gap-2"><span className="text-sm">Dias</span>
               <ToggleButtonGroup size="sm" selectionMode="multiple" selectedKeys={draft.weekdays.map(String)}
                 className="flex flex-wrap" onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort(byNumber) })}>
-                {DAY_LETTERS.map((day, i) => <ToggleButton key={i} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
+                {DAY_LETTERS.map((day, i) => <ToggleButton key={DAY_NAMES[i]} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
               </ToggleButtonGroup></div>}
-          </Section>
+          </Section>}
+        {!perRule && <>
           {draft.mode !== 'off' && <Section title="Conferência final do dia">
             <div className="grid grid-cols-[1fr_auto] items-end gap-3">
               <TimeInput label="Horário (opcional)" value={draft.finalCheck} onChange={value => set({ finalCheck: value })} />

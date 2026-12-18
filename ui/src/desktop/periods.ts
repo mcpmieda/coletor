@@ -38,12 +38,14 @@ export const isTime = (t: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t);
 /** Index 0 = Monday in the editor; the server uses 0 = Sunday. */
 export const serverDay = (i: number) => (i + 1) % 7;
 export const editorDay = (d: number) => (d + 6) % 7;
+/** Whether an interval reaches a minimum: a missing or invalid number (NaN) never does. */
+export const reaches = (minutes: number, minimum: number) => minutes >= minimum;
 
 /** Collection times of one day, in order. */
 export function dayTimes(draft: PeriodDraft): string[] {
   if (draft.mode === 'off') return [];
   if (draft.mode === 'times') return [...new Set(draft.times.filter(isTime))].sort(byText);
-  if (!isTime(draft.from) || !isTime(draft.to) || !(draft.every >= MIN_GAP_MINUTES)) return [];
+  if (!isTime(draft.from) || !isTime(draft.to) || !reaches(draft.every, MIN_GAP_MINUTES)) return [];
   const times: string[] = [];
   for (let m = toMinutes(draft.from); m <= toMinutes(draft.to); m += draft.every) times.push(toTime(m));
   return times;
@@ -57,7 +59,8 @@ export function scheduleText(draft: PeriodDraft): string {
   const when = draft.mode === 'interval'
     ? `A cada ${draft.every} min, das ${draft.from} às ${draft.to}`
     : `Às ${dayTimes(draft).join(', ')}`;
-  return `${when} · ${days}${draft.finalCheck ? ` · conferência às ${draft.finalCheck}` : ''}`;
+  const check = draft.finalCheck ? ` · conferência às ${draft.finalCheck}` : '';
+  return `${when} · ${days}${check}`;
 }
 
 function daysText(days: number[]): string {
@@ -65,7 +68,7 @@ function daysText(days: number[]): string {
   const short = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
   if (sorted.length === 7) return 'todos os dias';
   const consecutive = sorted.every((d, i) => i === 0 || d === sorted[i - 1] + 1);
-  if (consecutive && sorted.length > 2) return `${short[sorted[0]]} a ${short[sorted[sorted.length - 1]]}`;
+  if (consecutive && sorted.length > 2) return `${short[sorted[0]]} a ${short[sorted.at(-1)!]}`;
   return sorted.map(d => short[d]).join(', ');
 }
 
@@ -74,23 +77,38 @@ export function draftProblem(draft: PeriodDraft): string | null {
   const timezoneError = timezoneProblem(draft.timezone);
   if (timezoneError) return timezoneError;
   if (draft.mode === 'off') return null;
-  if (draft.mode === 'times') {
-    const invalid = draft.times.findIndex(t => !isTime(t));
-    if (invalid >= 0) return `Horário ${invalid + 1}: preencha ou remova este horário.`;
-    if (new Set(draft.times).size !== draft.times.length) return 'Horário repetido: remova a duplicata.';
-  }
+  const timesError = draft.mode === 'times' ? fixedTimesProblem(draft.times) : null;
+  if (timesError) return timesError;
   if (!draft.weekdays.length) return 'Escolha pelo menos um dia.';
-  if (draft.mode === 'interval') {
-    if (!isTime(draft.from) || !isTime(draft.to)) return 'Informe o início e o fim do período.';
-    if (toMinutes(draft.to) < toMinutes(draft.from)) return 'O fim do período deve ser depois do início.';
-    if (!(draft.every >= MIN_GAP_MINUTES && draft.every <= MAX_EVERY_MINUTES)) return `O intervalo deve ficar entre ${MIN_GAP_MINUTES} e ${MAX_EVERY_MINUTES} minutos.`;
-  }
+  const intervalError = draft.mode === 'interval' ? intervalProblem(draft) : null;
+  if (intervalError) return intervalError;
+  return momentsProblem(draft);
+}
+
+/** The fixed times as typed: each one filled in, none repeated. */
+function fixedTimesProblem(times: string[]): string | null {
+  const invalid = times.findIndex(t => !isTime(t));
+  if (invalid >= 0) return `Horário ${invalid + 1}: preencha ou remova este horário.`;
+  if (new Set(times).size !== times.length) return 'Horário repetido: remova a duplicata.';
+  return null;
+}
+
+/** The period of the interval mode: both ends, in order, and a step the Ecossistema accepts. */
+function intervalProblem(draft: PeriodDraft): string | null {
+  if (!isTime(draft.from) || !isTime(draft.to)) return 'Informe o início e o fim do período.';
+  if (toMinutes(draft.to) < toMinutes(draft.from)) return 'O fim do período deve ser depois do início.';
+  if (!(draft.every >= MIN_GAP_MINUTES && draft.every <= MAX_EVERY_MINUTES)) return `O intervalo deve ficar entre ${MIN_GAP_MINUTES} e ${MAX_EVERY_MINUTES} minutos.`;
+  return null;
+}
+
+/** The moments of a day the draft makes, final check included. */
+function momentsProblem(draft: PeriodDraft): string | null {
   const times = dayTimes(draft);
   const finalOnly = !times.length && isTime(draft.finalCheck);
   if (!times.length && !finalOnly) return 'Informe pelo menos um horário.';
   const total = times.length + (draft.finalCheck ? 1 : 0);
   if (total > MAX_PER_DAY) return `São ${total} coletas por dia; o limite é ${MAX_PER_DAY}. Aumente o intervalo ou encurte o período.`;
-  if (draft.finalCheck && (!isTime(draft.finalCheck) || (times.length > 0 && draft.finalCheck <= times[times.length - 1])))
+  if (draft.finalCheck && (!isTime(draft.finalCheck) || (times.length > 0 && draft.finalCheck <= times.at(-1)!)))
     return 'A conferência final deve ser depois da última coleta do dia.';
   // Same rule as the Ecossistema's agenda: two moments of a day 5+ minutes apart.
   const moments = [...times, ...(draft.finalCheck ? [draft.finalCheck] : [])].map(toMinutes);
@@ -136,7 +154,7 @@ export function fromShared(schedule: SharedSchedule | null): PeriodDraft {
   const base: PeriodDraft = { ...DEFAULT_DRAFT, times, weekdays, finalCheck: rule.recheck ?? '', timezone: schedule.timezone, custom };
   const steps = times.slice(1).map((t, i) => toMinutes(t) - toMinutes(times[i]));
   const result: PeriodDraft = times.length >= 3 && steps.every(s => s === steps[0]) && steps[0] >= MIN_GAP_MINUTES
-    ? { ...base, mode: 'interval', every: steps[0], from: times[0], to: times[times.length - 1] }
+    ? { ...base, mode: 'interval', every: steps[0], from: times[0], to: times.at(-1)! }
     : { ...base, mode: 'times' };
   return { ...result, source: cloneSchedule(schedule), initial: draftSignature(result) };
 }
@@ -165,22 +183,36 @@ export function sharedScheduleProblem(schedule: SharedSchedule): string | null {
   const timezoneError = timezoneProblem(schedule.timezone);
   if (timezoneError) return timezoneError;
   for (const rule of schedule.rules) {
-    const label = `${DAY_NAMES[editorDay(rule.weekday)]} / ${rule.shift === 'matutino' ? 'Matutino' : 'Vespertino'}`;
-    const invalid = rule.times.findIndex(t => !isTime(t));
-    if (invalid >= 0) return `${label}: preencha ou remova o Horário ${invalid + 1}.`;
-    if (new Set(rule.times).size !== rule.times.length) return `${label}: horário repetido.`;
-    if (rule.recheck !== null && (!isTime(rule.recheck) || rule.times.some(t => t >= rule.recheck!)))
-      return `${label}: a conferência deve ocorrer depois das coletas.`;
-    if (rule.times.length + (rule.recheck ? 1 : 0) > MAX_PER_DAY) return `${label}: limite de ${MAX_PER_DAY} horários.`;
-    if (rule.enabled && !rule.times.length && !rule.recheck) return `${label}: inclua um horário ou desative o turno.`;
+    const ruleError = ruleProblem(rule);
+    if (ruleError) return ruleError;
   }
   for (let day = 0; day < 7; day++) {
-    const times = [...new Set(schedule.rules.filter(r => r.weekday === day && r.enabled)
-      .flatMap(r => [...r.times, ...(r.recheck ? [r.recheck] : [])]))].sort(byText);
-    if (times.length > MAX_PER_DAY) return `${DAY_NAMES[editorDay(day)]}: limite de ${MAX_PER_DAY} coletas por dia.`;
-    if (times.some((t, i) => i > 0 && toMinutes(t) - toMinutes(times[i - 1]) < MIN_GAP_MINUTES))
-      return `${DAY_NAMES[editorDay(day)]}: deixe pelo menos ${MIN_GAP_MINUTES} minutos entre as coletas.`;
+    const dayError = dayProblem(schedule, day);
+    if (dayError) return dayError;
   }
+  return null;
+}
+
+/** One day and shift of the agenda on its own. */
+function ruleProblem(rule: SharedSchedule['rules'][number]): string | null {
+  const label = `${DAY_NAMES[editorDay(rule.weekday)]} / ${rule.shift === 'matutino' ? 'Matutino' : 'Vespertino'}`;
+  const invalid = rule.times.findIndex(t => !isTime(t));
+  if (invalid >= 0) return `${label}: preencha ou remova o Horário ${invalid + 1}.`;
+  if (new Set(rule.times).size !== rule.times.length) return `${label}: horário repetido.`;
+  if (rule.recheck !== null && (!isTime(rule.recheck) || rule.times.some(t => t >= rule.recheck!)))
+    return `${label}: a conferência deve ocorrer depois das coletas.`;
+  if (rule.times.length + (rule.recheck ? 1 : 0) > MAX_PER_DAY) return `${label}: limite de ${MAX_PER_DAY} horários.`;
+  if (rule.enabled && !rule.times.length && !rule.recheck) return `${label}: inclua um horário ou desative o turno.`;
+  return null;
+}
+
+/** The enabled shifts of one server day (0 = Sunday) together. */
+function dayProblem(schedule: SharedSchedule, day: number): string | null {
+  const times = [...new Set(schedule.rules.filter(r => r.weekday === day && r.enabled)
+    .flatMap(r => [...r.times, ...(r.recheck ? [r.recheck] : [])]))].sort(byText);
+  if (times.length > MAX_PER_DAY) return `${DAY_NAMES[editorDay(day)]}: limite de ${MAX_PER_DAY} coletas por dia.`;
+  if (times.some((t, i) => i > 0 && toMinutes(t) - toMinutes(times[i - 1]) < MIN_GAP_MINUTES))
+    return `${DAY_NAMES[editorDay(day)]}: deixe pelo menos ${MIN_GAP_MINUTES} minutos entre as coletas.`;
   return null;
 }
 
@@ -195,7 +227,7 @@ function civil(at: Date, timezone: string) {
     zoneFormats.set(timezone, format);
   }
   const parts = format.formatToParts(at);
-  const get = (type: string) => Number(parts.find(p => p.type === type)?.value ?? NaN);
+  const get = (type: string) => Number(parts.find(p => p.type === type)?.value ?? Number.NaN);
   const weekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(parts.find(p => p.type === 'weekday')?.value ?? '');
   return { year: get('year'), month: get('month'), day: get('day'), minute: get('hour') * 60 + get('minute'), weekday };
 }

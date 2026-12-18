@@ -40,7 +40,8 @@ export default function ReportScheduleEditor({ status, history, onClose, onSaved
       notify.success('Agenda do relatório salva para todos os computadores da escola'); onSaved(saved);
     } catch (e) {
       const code = (e as Error & { code?: string }).code;
-      setError(code === 'revision-conflict' ? 'A agenda mudou em outro computador. Feche e abra de novo para ver a versão atual.' : (e instanceof Error ? e.message : 'Não foi possível salvar.'));
+      if (code === 'revision-conflict') setError('A agenda mudou em outro computador. Feche e abra de novo para ver a versão atual.');
+      else setError(e instanceof Error ? e.message : 'Não foi possível salvar.');
     } finally { setSaving(false); }
   }
   return <TimeValidationContext.Provider value={reportTime}><Modal.Backdrop isOpen onOpenChange={v => !v && !saving && onClose()} variant="blur">
@@ -58,7 +59,7 @@ export default function ReportScheduleEditor({ status, history, onClose, onSaved
           <div className="flex flex-col gap-2"><span className="text-sm">Dias</span>
             <ToggleButtonGroup size="sm" selectionMode="multiple" selectedKeys={editorDays.map(String)} className="flex flex-wrap"
               onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort(byNumber).map(serverDay) })}>
-              {DAY_LETTERS.map((day, i) => <ToggleButton key={i} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
+              {DAY_LETTERS.map((day, i) => <ToggleButton key={DAY_NAMES[i]} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
             </ToggleButtonGroup></div>
           {draft.enabled && !problem && <p className="text-xs text-muted">{times.length} leitura(s) por dia: {times.join(', ')}.</p>}
           <p className="text-xs text-muted">

@@ -54,7 +54,7 @@ const ISSUE_LABELS: Record<string, string> = {
   ATTENDANCE_STATE_INVALID: 'Há um registro de frequência inválido.',
 };
 
-export default function ValidationPanel({ preview }: { preview: Preview }) {
+export default function ValidationPanel({ preview }: Readonly<{ preview: Preview }>) {
   const [page, setPage] = useState(0);
   const [filter, setFilter] = useState('');
   const issues = collectDiagnostics(preview.snapshot.issues, preview.validation.issues);

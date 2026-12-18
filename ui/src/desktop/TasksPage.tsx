@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Alert, Button, Card, Chip, ProgressBar } from '@heroui/react';
 import { notify } from './foxSay';
 import { Activity, CalendarClock, CalendarDays, FileSpreadsheet, KeyRound, LayoutList, Pause, Pencil, Play, RefreshCw, School, Settings, ShieldCheck } from 'lucide-react';
-import { COLLECTOR_CODES } from '../collector';
+import { COLLECTOR_CODES, type ReportSchedule, type SharedSchedule } from '../collector';
 import { useNow } from '../desktop';
 import { call, type Status } from './bridge';
-import { fromShared, nextSharedRun, scheduleText } from './periods';
-import { fmtCountdown, fmtDate, groupReportRuns, groupRuns, runSummary } from './runs';
+import { fromShared, nextSharedRun, scheduleText, type PeriodDraft } from './periods';
+import { fmtCountdown, fmtDate, groupReportRuns, groupRuns, runSummary, type Run } from './runs';
 import ScheduleEditor from './ScheduleEditor';
 import ReportScheduleEditor from './ReportScheduleEditor';
 import { nextReportRun, reportText } from './reportPlan';
@@ -15,6 +15,9 @@ import type { ColetorState } from './useColetor';
 
 // Routine waits, never shown as a problem on this page.
 const QUIET_CODES = new Set(['lease-busy', 'CANCELLED', 'NO_CLASSES_IN_SHIFT']);
+
+type Act = (work: Parameters<typeof call<Status>>[0], message?: string) => Promise<void>;
+type ReportRun = ReturnType<typeof groupReportRuns>[number];
 
 export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly<{ state: ColetorState; errors24h: number; onOpenSettings: () => void }>) {
   const { status, history, inProgress, setStatus, refresh } = state;
@@ -94,140 +97,21 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
           <Button size="sm" variant="primary" className="shrink-0 self-center" onPress={onOpenSettings}><Settings size={14} /> Abrir Ajustes</Button>
         </Alert>
       )}
-      {code && !collecting && !QUIET_CODES.has(code) && (
-        <Alert status={code === 'paused' ? 'default' : code === 'ACCESS_UNAVAILABLE' ? 'warning' : 'danger'}>
-          <Alert.Indicator />
-          <Alert.Content>
-            <Alert.Title>{COLLECTOR_CODES[code] ?? 'A última coleta não terminou. Confira a conexão.'}</Alert.Title>
-            <Alert.Description>Os detalhes ficam em Registros. A próxima coleta tenta de novo sozinha.</Alert.Description>
-          </Alert.Content>
-          {(code === 'SOURCE_LOGIN_FAILED' || code === 'SOURCE_LOGIN_REQUIRED') && (
-            <Button size="sm" variant="secondary" className="shrink-0 self-center" onPress={onOpenSettings}>Conferir acesso</Button>
-          )}
-        </Alert>
-      )}
+      {code && !collecting && !QUIET_CODES.has(code) && <CodeAlert code={code} onOpenSettings={onOpenSettings} />}
 
       <div className="grid grid-cols-4 gap-3">
         <Stat label="Turmas coletadas" value={classes} icon={<School size={20} />} />
-        {/* "Coletando agora" only while a run is in progress; otherwise it read as if one were (owner, 21/10/2026). */}
-        {running
-          ? <Stat label="Coletando agora" value={`${status!.progress?.completed ?? 0}/${status!.progress?.total ?? 0}`} icon={<Activity size={20} />} />
-          : <Stat label="Agora" value={status?.localPaused || status?.settings?.paused ? 'Pausado' : 'Aguardando'} icon={<Activity size={20} />} />}
+        {nowStat(status, running)}
         <Stat label="Próxima coleta" value={fmtCountdown(next, nowMs)} icon={<CalendarClock size={20} />} />
         <Stat label="Falhas nas últimas 24 h" value={errors24h} icon={<ShieldCheck size={20} />} />
       </div>
 
-      <Card className={status?.active && !status.localPaused ? '' : 'opacity-80'}>
-        <Card.Content className="flex flex-col gap-3">
-          <div className="flex items-start gap-4">
-            <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-default text-muted"><LayoutList size={20} /></div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-base font-semibold">Frequência do Smecel</span>
-                {!status?.active && <Chip size="sm" variant="soft">Desligada</Chip>}
-                {status?.localPaused && <Chip size="sm" variant="soft">Pausada neste computador</Chip>}
-                {status?.settings?.paused && <Chip size="sm" variant="soft" color="warning">Pausada na escola</Chip>}
-                {status?.state === 'reserve' && status.active && <Chip size="sm" variant="soft" color="default">Reserva</Chip>}
-              </div>
-              <div className="truncate text-xs text-muted">Smecel → Ecossistema · {status?.classesMode === 'chosen' ? `${classes} turma(s) escolhida(s)` : 'todas as turmas da escola'}</div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {!status?.active ? (
-                <Button size="sm" variant="primary" isDisabled={busy || !credential} onPress={() => { void act(api => api.activate_collector(), 'Coleta automática ativada'); }}>
-                  <Play size={14} /> Ativar
-                </Button>
-              ) : running || reportRunning ? null : (
-                <Button size="sm" variant="primary" isDisabled={status.localPaused || !!status.settings?.paused}
-                  onPress={collectNow}>
-                  <RefreshCw size={14} /> Coletar agora
-                </Button>
-              )}
-              <IconButton label="Editar agenda" onPress={() => setEditing(true)} isDisabled={!status?.settings}><Pencil size={16} /></IconButton>
-              {status?.active && (
-                <IconButton label={status.localPaused ? 'Retomar neste computador' : 'Pausar neste computador'} isDisabled={busy}
-                  onPress={() => { void act(api => api.pause_collector(!status.localPaused)); }}>
-                  {status.localPaused ? <Play size={16} /> : <Pause size={16} />}
-                </IconButton>
-              )}
-            </div>
-          </div>
-          {running ? (
-            <div className="flex flex-col gap-1.5 pl-14">
-              <div className="flex justify-between text-xs">
-                <span className="truncate">{collecting ? `Coletando ${status!.progress?.classLabel ?? '…'}` : 'Preparando: entrando no Smecel…'}</span>
-                {collecting && <span className="text-muted">{status!.progress?.completed ?? 0}/{status!.progress?.total ?? 0}</span>}
-              </div>
-              <ProgressBar aria-label="Progresso" size="md" value={status!.progress?.total ? Math.round(((status!.progress.completed ?? 0) / status!.progress.total) * 100) : 0}>
-                {/* A stripe keeps moving while the run goes on, so the bar shows life from the first
-                    class on (owner request 21/10/2026): at 0/15 the fill alone is an empty grey track. */}
-                <ProgressBar.Track className="collect-track"><ProgressBar.Fill /><span className="collect-sweep" aria-hidden="true" /></ProgressBar.Track>
-              </ProgressBar>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 pl-14 text-xs text-muted">
-              <span className="flex items-center gap-1.5"><CalendarDays size={14} /> {schedule ? scheduleText(draft) : 'Agenda ainda não configurada'}</span>
-              <span>Próxima: <span className="tabular-nums text-foreground">{fmtCountdown(next, nowMs)}</span></span>
-              <span className="flex min-w-0 items-center gap-2">
-                Última: <StatusChip status={last?.status} />
-                {last && <span className="truncate" title={runSummary(last)}>{fmtDate(last.started)} · {runSummary(last)}</span>}
-              </span>
-            </div>
-          )}
-        </Card.Content>
-      </Card>
+      <FrequencyCard status={status} running={running} reportRunning={reportRunning} collecting={collecting} busy={busy} credential={credential}
+        classes={classes} schedule={schedule} draft={draft} next={next} nowMs={nowMs} last={last} act={act} onCollect={collectNow} onEdit={() => setEditing(true)} />
 
-      <Card className={status?.active && !status.localPaused && !reportPaused && reportSchedule?.enabled ? '' : 'opacity-80'}>
-        <Card.Content className="flex flex-col gap-3">
-          <div className="flex items-start gap-4">
-            <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-default text-muted"><FileSpreadsheet size={20} /></div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-base font-semibold">Relatório de alunos</span>
-                {!reportSchedule?.enabled && <Chip size="sm" variant="soft">Desligado</Chip>}
-                {(reportPaused || status?.localPaused) && <Chip size="sm" variant="soft">Pausado neste computador</Chip>}
-                {status?.settings?.paused && <Chip size="sm" variant="soft" color="warning">Pausado na escola</Chip>}
-                {server?.outcome === 'review' && <Chip size="sm" variant="soft" color="warning">Confira na Conciliação</Chip>}
-                {server?.outcome === 'awaiting_relation' && <Chip size="sm" variant="soft" color="warning">Aguardando a Relação</Chip>}
-              </div>
-              <div className="truncate text-xs text-muted">Smecel → Conciliação do Ecossistema · datas de matrícula e de transferência</div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {!status?.active || running || reportRunning ? null : (
-                <Button size="sm" variant="primary" isDisabled={status.localPaused || reportPaused || !!status.settings?.paused || !credential} onPress={collectReportNow}>
-                  <RefreshCw size={14} /> Coletar agora
-                </Button>
-              )}
-              <IconButton label="Editar agenda do relatório" onPress={() => setEditingReport(true)} isDisabled={!status?.settings}><Pencil size={16} /></IconButton>
-              {status?.active && (
-                <IconButton label={reportPaused ? 'Retomar o relatório neste computador' : 'Pausar o relatório neste computador'}
-                  isDisabled={busy || status.localPaused}
-                  onPress={() => { void act(api => api.pause_report(!reportPaused), reportPaused ? 'Relatório retomado' : 'Relatório pausado'); }}>
-                  {reportPaused ? <Play size={16} /> : <Pause size={16} />}
-                </IconButton>
-              )}
-            </div>
-          </div>
-          {reportRunning ? (
-            <div className="flex flex-col gap-1.5 pl-14">
-              <span className="truncate text-xs">{status?.report?.preparing !== false ? 'Preparando: entrando no Smecel…' : 'Lendo o relatório e enviando à Conciliação…'}</span>
-              <ProgressBar aria-label="Progresso do relatório" size="md" isIndeterminate>
-                <ProgressBar.Track className="collect-track"><ProgressBar.Fill /><span className="collect-sweep" aria-hidden="true" /></ProgressBar.Track>
-              </ProgressBar>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-1 pl-14 text-xs text-muted">
-              <span className="flex items-center gap-1.5"><CalendarDays size={14} /> {reportText(reportSchedule)}</span>
-              <span>Próxima: <span className="tabular-nums text-foreground">{fmtCountdown(nextReport, nowMs)}</span></span>
-              <span className="flex min-w-0 items-center gap-2">
-                Última: <StatusChip status={lastReport?.status} />
-                {lastReport && <span className="truncate" title={lastReport.detail}>{fmtDate(lastReport.started)} · {lastReport.detail}</span>}
-              </span>
-              {server && <span>No Ecossistema: lido em {fmtDate(Date.parse(server.observedAt) / 1000)}{server.notes.counts ? ` · ${server.notes.counts.pending} pendente(s)` : ''}</span>}
-              {reportCode && !QUIET_CODES.has(reportCode) && <span className="text-danger">{COLLECTOR_CODES[reportCode] ?? 'A última leitura não terminou.'}</span>}
-            </div>
-          )}
-        </Card.Content>
-      </Card>
+      <ReportCard status={status} running={running} reportRunning={reportRunning} busy={busy} credential={credential} reportSchedule={reportSchedule}
+        reportPaused={reportPaused} nextReport={nextReport} nowMs={nowMs} lastReport={lastReport} server={server} reportCode={reportCode}
+        act={act} onCollect={collectReportNow} onEdit={() => setEditingReport(true)} />
 
       {/* Mounted only while open: each opening starts from the saved agenda, and a closed editor costs nothing. */}
       {editingReport && <ReportScheduleEditor status={status} history={history} onClose={() => setEditingReport(false)}
@@ -235,5 +119,180 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
       {editing && <ScheduleEditor status={status} history={history} onClose={() => setEditing(false)}
         onSaved={saved => { setStatus(saved); setEditing(false); void refresh(); }} />}
     </div>
+  );
+}
+
+function codeAlertStatus(code: string): 'default' | 'warning' | 'danger' {
+  if (code === 'paused') return 'default';
+  return code === 'ACCESS_UNAVAILABLE' ? 'warning' : 'danger';
+}
+
+function CodeAlert({ code, onOpenSettings }: Readonly<{ code: string; onOpenSettings: () => void }>) {
+  return (
+    <Alert status={codeAlertStatus(code)}>
+      <Alert.Indicator />
+      <Alert.Content>
+        <Alert.Title>{COLLECTOR_CODES[code] ?? 'A última coleta não terminou. Confira a conexão.'}</Alert.Title>
+        <Alert.Description>Os detalhes ficam em Registros. A próxima coleta tenta de novo sozinha.</Alert.Description>
+      </Alert.Content>
+      {(code === 'SOURCE_LOGIN_FAILED' || code === 'SOURCE_LOGIN_REQUIRED') && (
+        <Button size="sm" variant="secondary" className="shrink-0 self-center" onPress={onOpenSettings}>Conferir acesso</Button>
+      )}
+    </Alert>
+  );
+}
+
+/** "Coletando agora" only while a run is in progress; otherwise it read as if one were (owner, 21/10/2026). */
+function nowStat(status: Status | null, running: boolean) {
+  return running
+    ? <Stat label="Coletando agora" value={`${status!.progress?.completed ?? 0}/${status!.progress?.total ?? 0}`} icon={<Activity size={20} />} />
+    : <Stat label="Agora" value={status?.localPaused || status?.settings?.paused ? 'Pausado' : 'Aguardando'} icon={<Activity size={20} />} />;
+}
+
+/** The frequency's bar while a run goes on (or is preparing). */
+function frequencyProgress(status: Status | null, collecting: boolean) {
+  return (
+    <div className="flex flex-col gap-1.5 pl-14">
+      <div className="flex justify-between text-xs">
+        <span className="truncate">{collecting ? `Coletando ${status!.progress?.classLabel ?? '…'}` : 'Preparando: entrando no Smecel…'}</span>
+        {collecting && <span className="text-muted">{status!.progress?.completed ?? 0}/{status!.progress?.total ?? 0}</span>}
+      </div>
+      <ProgressBar aria-label="Progresso" size="md" value={status!.progress?.total ? Math.round(((status!.progress.completed ?? 0) / status!.progress.total) * 100) : 0}>
+        {/* A stripe keeps moving while the run goes on, so the bar shows life from the first
+            class on (owner request 21/10/2026): at 0/15 the fill alone is an empty grey track. */}
+        <ProgressBar.Track className="collect-track"><ProgressBar.Fill /><span className="collect-sweep" aria-hidden="true" /></ProgressBar.Track>
+      </ProgressBar>
+    </div>
+  );
+}
+
+interface FrequencyCardProps {
+  status: Status | null; running: boolean; reportRunning: boolean; collecting: boolean; busy: boolean; credential: boolean;
+  classes: number | string; schedule: SharedSchedule | null; draft: PeriodDraft; next: Date | null; nowMs: number; last: Run | null;
+  act: Act; onCollect: () => void; onEdit: () => void;
+}
+
+function FrequencyCard({ status, running, reportRunning, collecting, busy, credential, classes, schedule, draft, next, nowMs, last, act, onCollect, onEdit }: Readonly<FrequencyCardProps>) {
+  let action: ReactNode = null;
+  if (!status?.active) {
+    action = (
+      <Button size="sm" variant="primary" isDisabled={busy || !credential} onPress={() => { void act(api => api.activate_collector(), 'Coleta automática ativada'); }}>
+        <Play size={14} /> Ativar
+      </Button>
+    );
+  } else if (!running && !reportRunning) {
+    action = (
+      <Button size="sm" variant="primary" isDisabled={status.localPaused || !!status.settings?.paused}
+        onPress={onCollect}>
+        <RefreshCw size={14} /> Coletar agora
+      </Button>
+    );
+  }
+  return (
+    <Card className={status?.active && !status.localPaused ? '' : 'opacity-80'}>
+      <Card.Content className="flex flex-col gap-3">
+        <div className="flex items-start gap-4">
+          <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-default text-muted"><LayoutList size={20} /></div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-base font-semibold">Frequência do Smecel</span>
+              {!status?.active && <Chip size="sm" variant="soft">Desligada</Chip>}
+              {status?.localPaused && <Chip size="sm" variant="soft">Pausada neste computador</Chip>}
+              {status?.settings?.paused && <Chip size="sm" variant="soft" color="warning">Pausada na escola</Chip>}
+              {status?.state === 'reserve' && status.active && <Chip size="sm" variant="soft" color="default">Reserva</Chip>}
+            </div>
+            <div className="truncate text-xs text-muted">Smecel → Ecossistema · {status?.classesMode === 'chosen' ? `${classes} turma(s) escolhida(s)` : 'todas as turmas da escola'}</div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {action}
+            <IconButton label="Editar agenda" onPress={onEdit} isDisabled={!status?.settings}><Pencil size={16} /></IconButton>
+            {status?.active && (
+              <IconButton label={status.localPaused ? 'Retomar neste computador' : 'Pausar neste computador'} isDisabled={busy}
+                onPress={() => { void act(api => api.pause_collector(!status.localPaused)); }}>
+                {status.localPaused ? <Play size={16} /> : <Pause size={16} />}
+              </IconButton>
+            )}
+          </div>
+        </div>
+        {running ? frequencyProgress(status, collecting) : (
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 pl-14 text-xs text-muted">
+            <span className="flex items-center gap-1.5"><CalendarDays size={14} /> {schedule ? scheduleText(draft) : 'Agenda ainda não configurada'}</span>
+            <span>Próxima: <span className="tabular-nums text-foreground">{fmtCountdown(next, nowMs)}</span></span>
+            <span className="flex min-w-0 items-center gap-2">
+              Última: <StatusChip status={last?.status} />
+              {last && <span className="truncate" title={runSummary(last)}>{fmtDate(last.started)} · {runSummary(last)}</span>}
+            </span>
+          </div>
+        )}
+      </Card.Content>
+    </Card>
+  );
+}
+
+/** The report's bar while a reading goes on (or is preparing). */
+function reportProgress(status: Status | null) {
+  return (
+    <div className="flex flex-col gap-1.5 pl-14">
+      <span className="truncate text-xs">{status?.report?.preparing !== false ? 'Preparando: entrando no Smecel…' : 'Lendo o relatório e enviando à Conciliação…'}</span>
+      <ProgressBar aria-label="Progresso do relatório" size="md" isIndeterminate>
+        <ProgressBar.Track className="collect-track"><ProgressBar.Fill /><span className="collect-sweep" aria-hidden="true" /></ProgressBar.Track>
+      </ProgressBar>
+    </div>
+  );
+}
+
+interface ReportCardProps {
+  status: Status | null; running: boolean; reportRunning: boolean; busy: boolean; credential: boolean; reportSchedule: ReportSchedule | null;
+  reportPaused: boolean; nextReport: Date | null; nowMs: number; lastReport: ReportRun | null; server: Status['studentReport']; reportCode: string | null;
+  act: Act; onCollect: () => void; onEdit: () => void;
+}
+
+function ReportCard({ status, running, reportRunning, busy, credential, reportSchedule, reportPaused, nextReport, nowMs, lastReport, server, reportCode, act, onCollect, onEdit }: Readonly<ReportCardProps>) {
+  return (
+    <Card className={status?.active && !status.localPaused && !reportPaused && reportSchedule?.enabled ? '' : 'opacity-80'}>
+      <Card.Content className="flex flex-col gap-3">
+        <div className="flex items-start gap-4">
+          <div className="mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl bg-default text-muted"><FileSpreadsheet size={20} /></div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-base font-semibold">Relatório de alunos</span>
+              {!reportSchedule?.enabled && <Chip size="sm" variant="soft">Desligado</Chip>}
+              {(reportPaused || status?.localPaused) && <Chip size="sm" variant="soft">Pausado neste computador</Chip>}
+              {status?.settings?.paused && <Chip size="sm" variant="soft" color="warning">Pausado na escola</Chip>}
+              {server?.outcome === 'review' && <Chip size="sm" variant="soft" color="warning">Confira na Conciliação</Chip>}
+              {server?.outcome === 'awaiting_relation' && <Chip size="sm" variant="soft" color="warning">Aguardando a Relação</Chip>}
+            </div>
+            <div className="truncate text-xs text-muted">Smecel → Conciliação do Ecossistema · datas de matrícula e de transferência</div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {!status?.active || running || reportRunning ? null : (
+              <Button size="sm" variant="primary" isDisabled={status.localPaused || reportPaused || !!status.settings?.paused || !credential} onPress={onCollect}>
+                <RefreshCw size={14} /> Coletar agora
+              </Button>
+            )}
+            <IconButton label="Editar agenda do relatório" onPress={onEdit} isDisabled={!status?.settings}><Pencil size={16} /></IconButton>
+            {status?.active && (
+              <IconButton label={reportPaused ? 'Retomar o relatório neste computador' : 'Pausar o relatório neste computador'}
+                isDisabled={busy || status.localPaused}
+                onPress={() => { void act(api => api.pause_report(!reportPaused), reportPaused ? 'Relatório retomado' : 'Relatório pausado'); }}>
+                {reportPaused ? <Play size={16} /> : <Pause size={16} />}
+              </IconButton>
+            )}
+          </div>
+        </div>
+        {reportRunning ? reportProgress(status) : (
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 pl-14 text-xs text-muted">
+            <span className="flex items-center gap-1.5"><CalendarDays size={14} /> {reportText(reportSchedule)}</span>
+            <span>Próxima: <span className="tabular-nums text-foreground">{fmtCountdown(nextReport, nowMs)}</span></span>
+            <span className="flex min-w-0 items-center gap-2">
+              Última: <StatusChip status={lastReport?.status} />
+              {lastReport && <span className="truncate" title={lastReport.detail}>{fmtDate(lastReport.started)} · {lastReport.detail}</span>}
+            </span>
+            {server && <span>No Ecossistema: lido em {fmtDate(Date.parse(server.observedAt) / 1000)}{server.notes.counts ? ` · ${server.notes.counts.pending} pendente(s)` : ''}</span>}
+            {reportCode && !QUIET_CODES.has(reportCode) && <span className="text-danger">{COLLECTOR_CODES[reportCode] ?? 'A última leitura não terminou.'}</span>}
+          </div>
+        )}
+      </Card.Content>
+    </Card>
   );
 }

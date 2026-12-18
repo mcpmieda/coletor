@@ -83,8 +83,8 @@ export function TimeInput({ label, value, onChange }: Readonly<{ label: string; 
   // The rendered segments can be incomplete while React Aria retains its last
   // complete value. Never submit that value in place of the unfinished edit.
   const inspect = () => {
-    const parts = [...(field.current?.querySelectorAll('[role="spinbutton"]') ?? [])];
-    const empty = parts.filter(part => part.hasAttribute('data-placeholder')).length;
+    const parts = [...(field.current?.querySelectorAll<HTMLElement>('[role="spinbutton"]') ?? [])];
+    const empty = parts.filter(part => part.dataset.placeholder !== undefined).length;
     report?.(id, empty > 0 && (currentValue.current !== '' || empty < parts.length));
   };
   const afterEdit = () => { inspect(); requestAnimationFrame(inspect); };

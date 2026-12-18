@@ -94,7 +94,8 @@ export default function ManualSource({ onChanged }: Readonly<{ onChanged?: () =>
     try { setSession(checked(await (await bridge()).close_manual_session())); }
     catch {
       const status=await window.pywebview?.api.get_manual_session_status?.().catch(()=>undefined);
-      if(status)setSession(status); setError('A limpeza não terminou. Encerre a sessão novamente antes de preparar outra.');
+      if(status)setSession(status);
+      setError('A limpeza não terminou. Encerre a sessão novamente antes de preparar outra.');
     } finally { closing.current = false; }
   }
   async function toggle(key: string, selected: boolean) {
@@ -110,11 +111,14 @@ export default function ManualSource({ onChanged }: Readonly<{ onChanged?: () =>
   const live=!!session && (session.state!=='closed' || session.cleanup_pending);
   const opened=live && session.state!=='prepared' && session.state!=='opening' && !session.cleanup_pending;
   const selected=catalog?.selected_class_ids.length ?? 0, total=catalog?.catalog.classes.length ?? 0;
+  let loadLabel = 'Carregar turmas do Smecel';
+  if (busy && !catalog) loadLabel = 'Carregando turmas…';
+  else if (catalog) loadLabel = 'Recarregar turmas';
   return <section className="panel source-panel" aria-labelledby="manual-source-title">
     <div className="section-heading"><div><h2 id="manual-source-title">Turmas deste computador</h2>
       <p>O Coletor abre o Smecel, entra com o acesso salvo e mostra a lista. As escolhas ficam salvas.</p></div></div>
     <div className="manual-controls"><TextField className="manual-year" value={year} onChange={v=>{yearEdited.current=true;setYear(v);}} isDisabled={busy || !!live}><Label>Ano letivo</Label><Input inputMode="numeric" maxLength={4}/></TextField>
-      <Button isDisabled={busy || !/^\d{4}$/.test(year)} onPress={()=>{void load();}}>{busy && !catalog ? 'Carregando turmas…' : catalog ? 'Recarregar turmas' : 'Carregar turmas do Smecel'}</Button>
+      <Button isDisabled={busy || !/^\d{4}$/.test(year)} onPress={()=>{void load();}}>{loadLabel}</Button>
       {live && <Button variant="ghost" onPress={()=>{void close();}}>Fechar o Smecel</Button>}
     </div>
     {opened && !catalog && error && <output>Se o Smecel pedir, entre na janela do Edge e clique em Carregar turmas de novo.</output>}

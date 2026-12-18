@@ -19,35 +19,63 @@ export const isStepFailure = (e: HistoryEntry) => e.kind === 'failure' && !!e.la
  *  running: whether the Coletor says a collection is going on now. A run cut by a shutdown has no
  *  closing fact, and without it would read as still collecting. */
 export function groupRuns(entries: readonly HistoryEntry[], running = true): Run[] {
-  const sorted = [...entries].sort((a, b) => a.at - b.at);
   const runs: Run[] = [];
   let current: Run | null = null;
-  const close = (finished: number | null, status: Run['status'], problem: string | null) => {
-    if (!current) return;
-    current.finished = finished; current.problem = problem;
-    // A class or a step that did not go is partial; sent but with students to reconcile is not the same as clean.
-    current.status = (status === 'ok' || status === 'review') && (current.classes.length < current.total || current.steps.some(s => s.failed)) ? 'partial'
-      : status === 'ok' && (current.unresolved || current.conflicts) ? 'review' : status;
-    runs.push(current); current = null;
-  };
-  for (const e of sorted) {
-    if (e.kind === 'collection-started') {
-      if (current) close(e.at, 'error', INTERRUPTED);
-      current = { id: String(e.at), started: e.at, finished: null, status: 'running', total: e.sent ?? 0, classes: [], steps: [], resolved: 0, unresolved: 0, conflicts: 0, problem: null };
-    } else if (e.kind === 'class-sent' && current) {
-      const item = { label: e.label ?? 'Turma', sent: e.sent ?? 0, unresolved: e.unresolved ?? 0, conflicts: e.conflicts ?? 0, readMs: e.readMs, sendMs: e.sendMs };
-      current.classes.push(item); current.resolved += item.sent; current.unresolved += item.unresolved; current.conflicts += item.conflicts;
-    } else if ((e.kind === 'schedule-sent' || e.kind === 'incidents-sent') && current) {
-      current.steps.push(stepResult(e));
-    } else if (isStepFailure(e)) {
-      current?.steps.push({ label: STEP_OF_FAILURE[e.label!], detail: failureCause(e) ?? problemText(e.code), review: true, failed: true });
-    } else if (e.kind === 'collection-finished') close(e.at, e.code ? 'review' : 'ok', e.code ? problemText(e.code) : null);
-    else if (e.kind === 'failure' && current) close(e.at, current.classes.length ? 'partial' : 'error', problemText(e.code));
-    // Paused (here or by the school) or taken over by another PC: not a failure.
-    else if (e.kind === 'collection-stopped' && current) close(e.at, 'stopped', problemText(e.code));
-  }
-  if (running) { if (current) runs.push(current); } else close(null, 'error', INTERRUPTED);
+  for (const e of [...entries].sort((a, b) => a.at - b.at)) current = takeFact(runs, current, e);
+  if (current) runs.push(running ? current : closeRun(current, null, 'error', INTERRUPTED));
   return runs.reverse();
+}
+
+/** Takes one fact of the history (oldest first) into the runs; returns the run still going on after it. */
+function takeFact(runs: Run[], current: Run | null, e: HistoryEntry): Run | null {
+  if (e.kind === 'collection-started') {
+    if (current) runs.push(closeRun(current, e.at, 'error', INTERRUPTED));
+    return { id: String(e.at), started: e.at, finished: null, status: 'running', total: e.sent ?? 0, classes: [], steps: [], resolved: 0, unresolved: 0, conflicts: 0, problem: null };
+  }
+  if (isStepFailure(e)) {
+    current?.steps.push({ label: STEP_OF_FAILURE[e.label!], detail: failureCause(e) ?? problemText(e.code), review: true, failed: true });
+    return current;
+  }
+  if (!current || addPart(current, e)) return current;
+  const end = runEnd(current, e);
+  if (!end) return current;
+  runs.push(closeRun(current, e.at, end[0], end[1]));
+  return null;
+}
+
+/** Adds a class or a step to the run going on; false when the fact is neither. */
+function addPart(run: Run, e: HistoryEntry): boolean {
+  if (e.kind === 'class-sent') {
+    const item = { label: e.label ?? 'Turma', sent: e.sent ?? 0, unresolved: e.unresolved ?? 0, conflicts: e.conflicts ?? 0, readMs: e.readMs, sendMs: e.sendMs };
+    run.classes.push(item); run.resolved += item.sent; run.unresolved += item.unresolved; run.conflicts += item.conflicts;
+    return true;
+  }
+  if (e.kind === 'schedule-sent' || e.kind === 'incidents-sent') {
+    run.steps.push(stepResult(e));
+    return true;
+  }
+  return false;
+}
+
+/** The status and problem a closing fact ends the run going on with; null for any other fact. */
+function runEnd(run: Run, e: HistoryEntry): [Run['status'], string | null] | null {
+  if (e.kind === 'collection-finished') return e.code ? ['review', problemText(e.code)] : ['ok', null];
+  if (e.kind === 'failure') return [run.classes.length ? 'partial' : 'error', problemText(e.code)];
+  // Paused (here or by the school) or taken over by another PC: not a failure.
+  if (e.kind === 'collection-stopped') return ['stopped', problemText(e.code)];
+  return null;
+}
+
+function closeRun(run: Run, finished: number | null, status: Run['status'], problem: string | null): Run {
+  run.finished = finished; run.problem = problem;
+  run.status = closedStatus(run, status);
+  return run;
+}
+
+// A class or a step that did not go is partial; sent but with students to reconcile is not the same as clean.
+function closedStatus(run: Run, status: Run['status']): Run['status'] {
+  if ((status === 'ok' || status === 'review') && (run.classes.length < run.total || run.steps.some(s => s.failed))) return 'partial';
+  return status === 'ok' && (run.unresolved || run.conflicts) ? 'review' : status;
 }
 
 function stepResult(e: HistoryEntry): StepResult {
@@ -106,10 +134,7 @@ export function groupReportRuns(entries: readonly HistoryEntry[], running = true
       if (current) runs.push({ ...current, status: 'error', finished: e.at, detail: INTERRUPTED });
       current = { id: `r${e.at}`, started: e.at, finished: null, status: 'running', rows: 0, pending: 0, issues: 0, unchanged: false, detail: 'Lendo o relatório' };
     } else if (e.kind === 'report-finished' && current) {
-      const issues = e.conflicts ?? 0, pending = e.unresolved ?? 0;
-      runs.push({ ...current, finished: e.at, rows: e.sent ?? 0, pending, issues, unchanged: !!e.unchanged,
-        status: e.code || issues || pending ? 'review' : 'ok', readMs: e.readMs, sendMs: e.sendMs,
-        detail: reportDetail(e) });
+      runs.push(finishedReport(current, e));
       current = null;
     } else if (e.kind === 'report-failed' && current) {
       runs.push({ ...current, finished: e.at, status: 'error', detail: problemText(e.code) });
@@ -118,6 +143,13 @@ export function groupReportRuns(entries: readonly HistoryEntry[], running = true
   }
   if (current) runs.push(running ? current : { ...current, status: 'error', detail: INTERRUPTED });
   return runs.reverse();
+}
+
+function finishedReport(run: ReportRun, e: HistoryEntry): ReportRun {
+  const issues = e.conflicts ?? 0, pending = e.unresolved ?? 0;
+  return { ...run, finished: e.at, rows: e.sent ?? 0, pending, issues, unchanged: !!e.unchanged,
+    status: e.code || issues || pending ? 'review' : 'ok', readMs: e.readMs, sendMs: e.sendMs,
+    detail: reportDetail(e) };
 }
 
 function reportDetail(e: HistoryEntry): string {
@@ -191,7 +223,8 @@ const REASON_TEXT: Record<string, string> = {
 function failureCause(e: HistoryEntry): string | undefined {
   const waited = typeof e.readMs === 'number' && e.readMs >= 1000 ? ` Esperou ${Math.round(e.readMs / 1000)} s.` : '';
   const specific = e.reason ? REASON_TEXT[e.reason] : undefined;
-  return specific ? specific + waited : e.code ? FAILURE_CAUSE[e.code] : undefined;
+  if (specific) return specific + waited;
+  return e.code ? FAILURE_CAUSE[e.code] : undefined;
 }
 
 // The collector retries these by itself: worth seeing, not counted as failures.
@@ -199,56 +232,74 @@ const TEMPORARY = new Set(['ACCESS_UNAVAILABLE']);
 
 /** One readable line per history fact, newest first (Registros). */
 export function logEvents(entries: readonly HistoryEntry[]): LogEvent[] {
-  return [...entries].sort((a, b) => b.at - a.at).map(e => {
-    // The Coletor never gives two facts the same 'at': the key stays the same as new facts arrive.
-    const id = `${e.at}:${e.kind}`;
-    if (e.kind === 'class-sent') {
-      const extra = [
-        e.unresolved ? `${e.unresolved} não reconhecido(s): nome sem par na Relação` : '',
-        e.conflicts ? `${e.conflicts} conflito(s): marcação mudou no Smecel, decida no Centro` : '',
-      ].filter(Boolean).join(' · ');
-      // The same diary as last sent goes as a short message (owner request 28/10/2026: say so).
-      const sent = e.unchanged ? 'sem alteração' : 'enviada';
-      return { id, at: e.at, level: e.unresolved || e.conflicts ? 'warn' : 'info', message: `${e.label ?? 'Turma'} ${sent} · ${e.sent ?? 0} aluno(s)`, detail: extra || undefined };
-    }
-    if (e.kind === 'schedule-sent') {
+  return [...entries].sort((a, b) => b.at - a.at).map(e => logEvent(e));
+}
+
+function logEvent(e: HistoryEntry): LogEvent {
+  // The Coletor never gives two facts the same 'at': the key stays the same as new facts arrive.
+  const id = `${e.at}:${e.kind}`;
+  switch (e.kind) {
+    case 'class-sent': return classSentEvent(id, e);
+    case 'schedule-sent':
       return { id, at: e.at, level: 'info', message: e.sent ? `Grade de horários enviada · ${e.sent} turma(s) com mudança` : 'Grade de horários conferida · sem alteração' };
-    }
-    if (e.kind === 'incidents-sent') {
-      return { id, at: e.at, level: e.unresolved || e.code === 'INCIDENTS_PARTIAL' || e.noticeTotal ? 'warn' : 'info',
-        message: `Ocorrências ${e.unchanged ? 'conferidas' : 'enviadas'} · ${incidentsText(e)}`, detail: incidentNotices(e), wrap: !!e.notices?.length };
-    }
-    if (e.kind === 'report-started') return { id, at: e.at, level: 'info', message: 'Relatório de alunos: leitura iniciada.' };
-    if (e.kind === 'report-finished') {
-      return { id, at: e.at, level: e.code || e.conflicts ? 'warn' : 'info',
-        message: `Relatório de alunos ${e.unchanged ? 'conferido' : 'enviado'} · ${reportDetail(e)}` };
-    }
-    if (e.kind === 'report-failed') {
-      const level: Level = TEMPORARY.has(e.code ?? '') ? 'warn' : 'error';
-      const cause = e.code === 'SOURCE_READ_FAILED' ? 'o Smecel demorou ou falhou ao gerar o relatório. A próxima leitura tenta de novo.' : problemText(e.code);
-      return { id, at: e.at, level, message: `Relatório de alunos não lido: ${cause}`, detail: failureCause(e) };
-    }
-    if (e.kind === 'class-failed') {
+    case 'incidents-sent': return incidentsEvent(id, e);
+    case 'report-started': return { id, at: e.at, level: 'info', message: 'Relatório de alunos: leitura iniciada.' };
+    case 'report-finished': return reportFinishedEvent(id, e);
+    case 'report-failed': return reportFailedEvent(id, e);
+    case 'class-failed':
       // The run went on with the other classes (owner request 28/10/2026).
       return { id, at: e.at, level: 'error', message: `${e.label ?? 'Turma'}: diário não lido. As outras turmas seguiram; esta é lida de novo no próximo horário.`,
         detail: failureCause(e) };
-    }
-    if (e.kind === 'unknown-mark') {
+    case 'unknown-mark':
       // Logged once per mark (owner request 20/10/2026): the mark itself and where it first appeared.
       return { id, at: e.at, level: 'warn', message: `Marcação desconhecida no Smecel: ${e.code ?? '?'}`,
         detail: [e.label ? `Vista primeiro em ${e.label}` : '', 'Essa posição não entra nas contas até o coletor ser atualizado'].filter(Boolean).join(' · ') };
+    case 'failure': return failureEvent(id, e);
+    default: {
+      const [level, message] = EVENT_TEXT[e.kind] ?? ['info', e.kind];
+      return { id, at: e.at, level, message, detail: e.label };
     }
-    if (e.kind === 'failure') {
-      const level: Level = QUIET.has(e.code ?? '') ? 'info' : TEMPORARY.has(e.code ?? '') ? 'warn' : 'error';
-      // The run stopped before the remaining classes (05/11/2026): say so, and which classes failed.
-      if (e.reason === 'two-in-a-row' || e.reason === 'list-reload-failed')
-        return { id, at: e.at, level, message: 'Coleta interrompida: as turmas que faltavam e as Ocorrências ficam para o próximo horário.',
-          detail: [e.label ? `Falhou em ${e.label}` : '', failureCause(e)].filter(Boolean).join(' · ') };
-      return { id, at: e.at, level, message: problemText(e.code), detail: [e.label, failureCause(e)].filter(Boolean).join(' · ') || undefined };
-    }
-    const [level, message] = EVENT_TEXT[e.kind] ?? ['info', e.kind];
-    return { id, at: e.at, level, message, detail: e.label };
-  });
+  }
+}
+
+function classSentEvent(id: string, e: HistoryEntry): LogEvent {
+  const extra = [
+    e.unresolved ? `${e.unresolved} não reconhecido(s): nome sem par na Relação` : '',
+    e.conflicts ? `${e.conflicts} conflito(s): marcação mudou no Smecel, decida no Centro` : '',
+  ].filter(Boolean).join(' · ');
+  // The same diary as last sent goes as a short message (owner request 28/10/2026: say so).
+  const sent = e.unchanged ? 'sem alteração' : 'enviada';
+  return { id, at: e.at, level: e.unresolved || e.conflicts ? 'warn' : 'info', message: `${e.label ?? 'Turma'} ${sent} · ${e.sent ?? 0} aluno(s)`, detail: extra || undefined };
+}
+
+function incidentsEvent(id: string, e: HistoryEntry): LogEvent {
+  return { id, at: e.at, level: e.unresolved || e.code === 'INCIDENTS_PARTIAL' || e.noticeTotal ? 'warn' : 'info',
+    message: `Ocorrências ${e.unchanged ? 'conferidas' : 'enviadas'} · ${incidentsText(e)}`, detail: incidentNotices(e), wrap: !!e.notices?.length };
+}
+
+function reportFinishedEvent(id: string, e: HistoryEntry): LogEvent {
+  return { id, at: e.at, level: e.code || e.conflicts ? 'warn' : 'info',
+    message: `Relatório de alunos ${e.unchanged ? 'conferido' : 'enviado'} · ${reportDetail(e)}` };
+}
+
+function reportFailedEvent(id: string, e: HistoryEntry): LogEvent {
+  const level: Level = TEMPORARY.has(e.code ?? '') ? 'warn' : 'error';
+  const cause = e.code === 'SOURCE_READ_FAILED' ? 'o Smecel demorou ou falhou ao gerar o relatório. A próxima leitura tenta de novo.' : problemText(e.code);
+  return { id, at: e.at, level, message: `Relatório de alunos não lido: ${cause}`, detail: failureCause(e) };
+}
+
+function failureLevel(code?: string): Level {
+  if (QUIET.has(code ?? '')) return 'info';
+  return TEMPORARY.has(code ?? '') ? 'warn' : 'error';
+}
+
+function failureEvent(id: string, e: HistoryEntry): LogEvent {
+  const level = failureLevel(e.code);
+  // The run stopped before the remaining classes (05/11/2026): say so, and which classes failed.
+  if (e.reason === 'two-in-a-row' || e.reason === 'list-reload-failed')
+    return { id, at: e.at, level, message: 'Coleta interrompida: as turmas que faltavam e as Ocorrências ficam para o próximo horário.',
+      detail: [e.label ? `Falhou em ${e.label}` : '', failureCause(e)].filter(Boolean).join(' · ') };
+  return { id, at: e.at, level, message: problemText(e.code), detail: [e.label, failureCause(e)].filter(Boolean).join(' · ') || undefined };
 }
 
 /** Failures in the last 24 h: one rule for the Registros badge and the Tarefas tile. */

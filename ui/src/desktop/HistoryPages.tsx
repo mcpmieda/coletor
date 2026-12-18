@@ -2,11 +2,15 @@ import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Button, Modal, Table, ToggleButton, ToggleButtonGroup } from '@heroui/react';
 import { AlertTriangle, Info, RefreshCw, XCircle } from 'lucide-react';
 import { HISTORY_LIMIT, type HistoryEntry } from '../collector';
-import { fmtDate, fmtDuration, groupReportRuns, groupRuns, logEvents, runSummary, type Level } from './runs';
+import { fmtDate, fmtDuration, groupReportRuns, groupRuns, logEvents, runSummary, type Level, type Run } from './runs';
 import { StatusChip } from './ui';
 import type { ColetorState } from './useColetor';
 
 const seconds = (ms?: number) => (ms === undefined ? '—' : `${(ms / 1000).toFixed(1).replace('.', ',')} s`);
+function stepStatus(step: Run['steps'][number]): string {
+  if (step.failed) return 'error';
+  return step.review ? 'review' : 'ok';
+}
 
 // Both pages are memoised: the window renders again at every status poll (each 5 s while
 // collecting) and their lists, Registros with every event kept, only change with the history.
@@ -99,7 +103,7 @@ export const HistoryPage = memo(function HistoryPage({ history, inProgress }: Re
               ))}
               {(open?.steps ?? []).map((s, i) => (
                 <div key={`${s.label}-${i}`} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-default">
-                  <StatusChip status={s.failed ? 'error' : s.review ? 'review' : 'ok'} />
+                  <StatusChip status={stepStatus(s)} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium">{s.label}</div>
                     <div className="text-xs text-muted">{s.detail}</div>
