@@ -113,10 +113,10 @@ class PreviewHandler(BaseHTTPRequestHandler):
 
 def serve(port: int = 8765, dev: bool = False):
     server = PreviewServer(port, dev)
-    # Loopback only.
-    print(f"Prévia local: http://127.0.0.1:{server.server_address[1]} (sem envio)")  # NOSONAR
+    print(f"Prévia local: http://127.0.0.1:{server.server_address[1]} (sem envio)")
     try:
-        server.serve_forever()
+        # Plain HTTP on purpose: local preview bound to 127.0.0.1 only, never reachable from the network.
+        server.serve_forever()  # NOSONAR
     except KeyboardInterrupt:
         pass
     finally:
