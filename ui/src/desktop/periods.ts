@@ -1,4 +1,5 @@
 import type { SharedSchedule } from '../collector';
+import { byNumber, byText } from '../order';
 
 /** Server limit of collections per day (each shift rule holds the same times). */
 export const MAX_PER_DAY = 48;
@@ -41,7 +42,7 @@ export const editorDay = (d: number) => (d + 6) % 7;
 /** Collection times of one day, in order. */
 export function dayTimes(draft: PeriodDraft): string[] {
   if (draft.mode === 'off') return [];
-  if (draft.mode === 'times') return [...new Set(draft.times.filter(isTime))].sort();
+  if (draft.mode === 'times') return [...new Set(draft.times.filter(isTime))].sort(byText);
   if (!isTime(draft.from) || !isTime(draft.to) || !(draft.every >= MIN_GAP_MINUTES)) return [];
   const times: string[] = [];
   for (let m = toMinutes(draft.from); m <= toMinutes(draft.to); m += draft.every) times.push(toTime(m));
@@ -60,7 +61,7 @@ export function scheduleText(draft: PeriodDraft): string {
 }
 
 function daysText(days: number[]): string {
-  const sorted = [...days].sort();
+  const sorted = [...days].sort(byNumber);
   const short = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
   if (sorted.length === 7) return 'todos os dias';
   const consecutive = sorted.every((d, i) => i === 0 || d === sorted[i - 1] + 1);
@@ -123,15 +124,15 @@ export function fromShared(schedule: SharedSchedule | null): PeriodDraft {
     const draft: PeriodDraft = { ...DEFAULT_DRAFT, mode: 'off', timezone: schedule.timezone, custom: retained };
     return { ...draft, source: cloneSchedule(schedule), initial: draftSignature(draft) };
   }
-  const signature = (r: SharedSchedule['rules'][number]) => `${[...r.times].sort().join(',')}|${r.recheck ?? ''}`;
+  const signature = (r: SharedSchedule['rules'][number]) => `${[...r.times].sort(byText).join(',')}|${r.recheck ?? ''}`;
   const days = new Set(enabled.map(r => r.weekday));
   const oneShiftOnly = [...days].some(d => enabled.filter(r => r.weekday === d).length !== SHIFTS.length);
   const custom = new Set(enabled.map(signature)).size > 1 || oneShiftOnly || retained;
   // A heterogeneous agenda is never flattened. Its complete source travels
   // unchanged; the per-rule editor handles explicit edits without widening shifts.
   const rule = enabled[0];
-  const times = [...rule.times].sort();
-  const weekdays = custom ? [editorDay(rule.weekday)] : [...new Set(enabled.map(r => editorDay(r.weekday)))].sort();
+  const times = [...rule.times].sort(byText);
+  const weekdays = custom ? [editorDay(rule.weekday)] : [...new Set(enabled.map(r => editorDay(r.weekday)))].sort(byNumber);
   const base: PeriodDraft = { ...DEFAULT_DRAFT, times, weekdays, finalCheck: rule.recheck ?? '', timezone: schedule.timezone, custom };
   const steps = times.slice(1).map((t, i) => toMinutes(t) - toMinutes(times[i]));
   const result: PeriodDraft = times.length >= 3 && steps.every(s => s === steps[0]) && steps[0] >= MIN_GAP_MINUTES
@@ -153,7 +154,7 @@ export function timezoneProblem(timezone: string): string | null {
 }
 export function nextTimeField(times: string[]): { allowed: boolean; value: string } {
   if (times.length >= MAX_PER_DAY || times.some(t => !isTime(t))) return { allowed: false, value: '' };
-  const latest = [...times].sort().at(-1);
+  const latest = [...times].sort(byText).at(-1);
   if (!latest) return { allowed: true, value: '07:00' };
   const minute = toMinutes(latest);
   if (minute + MIN_GAP_MINUTES > 1439) return { allowed: false, value: '' };
@@ -175,7 +176,7 @@ export function sharedScheduleProblem(schedule: SharedSchedule): string | null {
   }
   for (let day = 0; day < 7; day++) {
     const times = [...new Set(schedule.rules.filter(r => r.weekday === day && r.enabled)
-      .flatMap(r => [...r.times, ...(r.recheck ? [r.recheck] : [])]))].sort();
+      .flatMap(r => [...r.times, ...(r.recheck ? [r.recheck] : [])]))].sort(byText);
     if (times.length > MAX_PER_DAY) return `${DAY_NAMES[editorDay(day)]}: limite de ${MAX_PER_DAY} coletas por dia.`;
     if (times.some((t, i) => i > 0 && toMinutes(t) - toMinutes(times[i - 1]) < MIN_GAP_MINUTES))
       return `${DAY_NAMES[editorDay(day)]}: deixe pelo menos ${MIN_GAP_MINUTES} minutos entre as coletas.`;

@@ -136,7 +136,7 @@ def main():
               'named_keys_created': 0, 'anonymous_keys_created': crypto.created, 'anonymous_keys_released': crypto.released,
               'persistent_key_deletion_proven': False, 'human_activation_proven': False, 'checks': validations}
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, indent=2), encoding='utf-8')
+    args.output.write_text(json.dumps(result, indent=2), encoding='utf-8')  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
     print(json.dumps(result))
 
 

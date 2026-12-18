@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NoReturn
 from urllib.parse import urlparse
 
 SCHEMA = 1
@@ -111,7 +112,7 @@ class SmokeFailure(RuntimeError):
     """Only fixed, non-sensitive error codes may be stored in evidence."""
 
 
-def fail(code: str) -> None:
+def fail(code: str) -> NoReturn:
     raise SmokeFailure(code)
 
 
@@ -119,7 +120,7 @@ def write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    temporary.replace(path)  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
 
 
 def numeric_version(value: object) -> str | None:

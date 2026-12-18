@@ -50,7 +50,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(data)  # NOSONAR: local preview on 127.0.0.1 serving its own files, with CSP and nosniff
 
     def _json(self, code: int, data: dict):
         self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
@@ -112,7 +112,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
 
 def serve(port: int = 8765, dev: bool = False):
     server = PreviewServer(port, dev)
-    print(f"Prévia local: http://127.0.0.1:{server.server_address[1]} (sem envio)")
+    print(f"Prévia local: http://127.0.0.1:{server.server_address[1]} (sem envio)")  # NOSONAR: loopback only
     try:
         server.serve_forever()
     except KeyboardInterrupt:

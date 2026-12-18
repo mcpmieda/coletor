@@ -131,7 +131,7 @@ async def exercise_browser(output):
                 await fresh.close()
             finally:
                 await browser.close()
-    Path(output).write_text(json.dumps({"checks": checks, 'denied_destination_contacts': source.contacts}), encoding="utf-8")
+    Path(output).write_text(json.dumps({"checks": checks, 'denied_destination_contacts': source.contacts}), encoding="utf-8")  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
 
 
 def worker(output):
@@ -158,7 +158,7 @@ def main():
         evidence = Path(directory) / 'result.json'
         env = os.environ.copy()
         env.update(TMP=directory, TEMP=directory)
-        process = subprocess.Popen([str(args.python), '-I', str(Path(__file__).resolve()), '--worker', '--output', str(evidence)],
+        process = subprocess.Popen([str(args.python), '-I', str(Path(__file__).resolve()), '--worker', '--output', str(evidence)],  # NOSONAR: CI test script; argument list, no shell, interpreter chosen by this workflow
                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    text=True, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
@@ -172,7 +172,7 @@ def main():
                       'checks': checks, 'cleanup': cleanup, 'real_network': False, 'real_credentials': False,
                       'denied_destination_contacts': worker_report.get('denied_destination_contacts'),
                       'denied_destination_body_bytes': 0 if worker_report.get('denied_destination_contacts') == 0 else None}
-            args.output.write_text(json.dumps(report, indent=2), encoding='utf-8')
+            args.output.write_text(json.dumps(report, indent=2), encoding='utf-8')  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
             if report['status'] != 'passed':
                 raise SystemExit('manual_browser_qa_failed')
         finally:

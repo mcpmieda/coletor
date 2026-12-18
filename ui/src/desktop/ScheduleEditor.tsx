@@ -8,6 +8,7 @@ import { call, type Status } from './bridge';
 import { DAY_LETTERS, DAY_NAMES, MAX_EVERY_MINUTES, MIN_GAP_MINUTES, cloneSchedule, draftProblem, draftSignature, editorDay, fromShared, sharedScheduleProblem, timezoneProblem, toShared, type PeriodDraft } from './periods';
 import { NumberInput, Section, SwitchRow, TextInput, TimeInput, TimeValidationContext, useIncompleteTimes } from './ui';
 import TimeRows from './TimeRows';
+import { byNumber } from '../order';
 
 const MODES: { id: PeriodDraft['mode']; label: string }[] = [
   { id: 'interval', label: 'Em intervalos' }, { id: 'times', label: 'Em horários fixos' }, { id: 'off', label: 'Somente manual' },
@@ -101,7 +102,7 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
             {draft.mode === 'times' && <TimeRows values={draft.times} onChange={times => set({ times })} />}
             {draft.mode !== 'off' && <div className="flex flex-col gap-2"><span className="text-sm">Dias</span>
               <ToggleButtonGroup size="sm" selectionMode="multiple" selectedKeys={draft.weekdays.map(String)}
-                className="flex flex-wrap" onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort() })}>
+                className="flex flex-wrap" onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort(byNumber) })}>
                 {DAY_LETTERS.map((day, i) => <ToggleButton key={i} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
               </ToggleButtonGroup></div>}
           </Section>

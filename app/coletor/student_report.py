@@ -15,6 +15,7 @@ normalized here (see PROFILE). The form's data is personal (documents, address, 
 it only ever goes to the Ecossistema, never to a log, the history, the window or a file.
 """
 import base64
+import math
 import io
 import re
 import unicodedata
@@ -198,7 +199,7 @@ def _cell(cell, strings):
             raise ValueError("Conteúdo inválido no relatório.")
         return strings[index]
     number = float(value.text)
-    if number != number or number in (float("inf"), float("-inf")):
+    if not math.isfinite(number):  # NaN or ±infinity
         raise ValueError("Conteúdo inválido no relatório.")
     return int(number) if number.is_integer() else number
 
