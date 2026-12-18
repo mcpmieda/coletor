@@ -521,7 +521,8 @@ class _SourcePage:
             payload = {"error": unavailable}
         else:
             payload = await read()
-            if page.url != before or payload.get("url", before) != before:
+            # page.url is live: the awaited read can navigate the page away from `before`.
+            if page.url != before or payload.get("url", before) != before:  # NOSONAR
                 payload = {"error": "page_changed"}
         self.owned["url"] = None  # The list is loaded again when needed.
         _reply(payload)
