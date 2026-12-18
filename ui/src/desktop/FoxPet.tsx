@@ -18,6 +18,11 @@ const KIND_CLASS: Record<Bubble['kind'], string> = {
 // A notice stays longer than chatter; an error the longest, so it can be read.
 const NOTICE_MS: Record<NoticeKind, number> = { info: 5200, success: 5200, danger: 9000 };
 
+function foxActivity(mood: FoxMood, bubble: Bubble | null): FoxActivity {
+  if (mood === 'running') return 'reading';
+  return mood === 'error' || bubble?.kind === 'danger' ? 'error' : 'idle';
+}
+
 export default function FoxPet({ mood }: Readonly<{ mood: FoxMood }>) {
   const [bubble, setBubble] = useState<Bubble | null>(null);
   const shown = useRef<Bubble | null>(null);
@@ -54,7 +59,7 @@ export default function FoxPet({ mood }: Readonly<{ mood: FoxMood }>) {
     schedule(25_000, 50_000);
     return () => window.clearTimeout(timer);
   }, [mood]);
-  const activity: FoxActivity = mood === 'running' ? 'reading' : mood === 'error' || bubble?.kind === 'danger' ? 'error' : 'idle';
+  const activity = foxActivity(mood, bubble);
   return (
     <div className="fox-sidebar relative pt-10">
       {/* Always in the tree so screen readers announce each notice. */}

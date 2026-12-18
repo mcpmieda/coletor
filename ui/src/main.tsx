@@ -15,4 +15,5 @@ async function start() {
   // Every text is pt-BR, React Aria's own included, whatever the language of Windows.
   ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><I18nProvider locale="pt-BR"><Root /></I18nProvider></React.StrictMode>);
 }
-void start();
+// Not a top-level await: that makes the entry's evaluation asynchronous and splits a shared chunk out of the build.
+void start();  // NOSONAR

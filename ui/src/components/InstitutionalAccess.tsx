@@ -55,6 +55,21 @@ function loginFailureMessage(code?: string): string {
     ? messages[key] + ' Código: ' + key + '.'
     : 'Não foi possível iniciar a autorização. Se persistir, solicite suporte.';
 }
+type AccessAnswer = Awaited<ReturnType<InstitutionalBridge['get_institutional_access_status']>>;
+const granted = (answer: AccessAnswer) => answer.authenticated === true && answer.authorized === true;
+/** Only a six-digit code is shown to be compared in the browser. */
+function pairingCodeOf(answer: AccessAnswer): string {
+  return typeof answer.pairingCode === 'string' && /^\d{6}$/.test(answer.pairingCode) ? answer.pairingCode : '';
+}
+/** What the entry screen says after an answer that did not grant access. */
+function entryNotice(result: AccessAnswer): string {
+  if (result.code === 'ACCESS_NOT_CONFIGURED') return 'A configuração do acesso ainda não foi concluída.';
+  if (result.code === 'ACCESS_CLEANUP_PENDING') return 'A limpeza anterior ainda não terminou. Use Entrar no Ecossistema para repetir a verificação segura.';
+  if (result.code === 'SERVER_REVOCATION_PENDING') return 'A revogação do dispositivo anterior ainda precisa ser confirmada no Ecossistema.';
+  const waiting = result.pairingCode ? 'Pedido iniciado. No navegador, confira o código e clique em Autorizar este computador.'
+    : 'Entre no Ecossistema para usar o coletor neste computador.';
+  return result.code === 'CLOCK_OUT_OF_SYNC' ? COLLECTOR_CODES.CLOCK_OUT_OF_SYNC : waiting;
+}
 /** Answers that revoke nothing (no connection, a wrong Windows clock): the Coletor tries again by
  *  itself, so an open panel stays. Signing in again would pair this computer a second time. */
 export const accessRetried = (code?: string) => code === 'ACCESS_UNAVAILABLE' || code === 'CLOCK_OUT_OF_SYNC';
@@ -75,6 +90,26 @@ export default function InstitutionalAccess() {
   const previouslyAuthorized = useRef(false);
   // Polling must not erase the result of a direct user-initiated login action.
   const loginFailure = useRef<string | null>(null);
+  // Used by recheck below; they only touch refs and state setters, the same at every render.
+  /** Whether a check started at `check` still belongs to the mounted panel. */
+  const isCurrent = (check: number) => mounted.current && check === epoch.current;
+  /** No (more) live access: the entry screen. */
+  function closeAccess() { previouslyAuthorized.current = false; setAuthorized(false); setVerified(false); }
+  function notGranted(result: AccessAnswer) {
+    if (accessRetried(result.code) && (optimistic.current || previouslyAuthorized.current)) {
+      // No connection or a wrong clock, at opening or after the access was confirmed: keep the
+      // panel (from the local summary or as it is); the collector itself retries and never works
+      // without live access. Any other answer is a real loss of access and falls to the entry screen below.
+      setNotice('');
+      return;
+    }
+    closeAccess(); optimistic.current = false;
+    if (!loginFailure.current) setNotice(entryNotice(result));
+  }
+  function checkFailed(error: unknown) {
+    closeAccess();
+    if (!loginFailure.current) setNotice(error instanceof Error ? error.message : 'Não foi possível verificar o acesso.');
+  }
   const recheck = useCallback(async () => {
     if (checking.current === epoch.current || operation.current || !mounted.current) return;
     const current = epoch.current;
@@ -82,44 +117,26 @@ export default function InstitutionalAccess() {
     try {
       const result = await (await bridge()).get_institutional_access_status();
       const local = await (await bridge()).get_local_recovery_status();
-      if (!mounted.current || current !== epoch.current) return;
+      if (!isCurrent(current)) return;
       setRecovery(local);
-      setPairingCode(typeof result.pairingCode === 'string' && /^[0-9]{6}$/.test(result.pairingCode) ? result.pairingCode : '');
+      setPairingCode(pairingCodeOf(result));
       setCleanupPending(result.code === 'SERVER_REVOCATION_PENDING');
       setClockWrong(result.code === 'CLOCK_OUT_OF_SYNC');
-      if (result.authenticated === true && result.authorized === true) {
-        if (!previouslyAuthorized.current) {
-          await initializeLocalSettings();
-          // Painted once, before the panel opens. A panel already open (from the local summary)
-          // paints its own preference: a later check must never put an older theme back.
-          if (!optimistic.current) paintTheme(readTheme());
-        }
-        const confirmed = await (await bridge()).get_institutional_access_status();
-        if (!mounted.current || current !== epoch.current) return;
-        if (confirmed.authenticated !== true || confirmed.authorized !== true) {
-          previouslyAuthorized.current = false; setAuthorized(false); setVerified(false); setNotice('O acesso foi encerrado. Entre novamente no Ecossistema.'); return;
-        }
-        previouslyAuthorized.current = true; loginFailure.current = null; setAuthorized(true); setVerified(true); setNotice('');
-      } else if (accessRetried(result.code) && (optimistic.current || previouslyAuthorized.current)) {
-        // No connection or a wrong clock, at opening or after the access was confirmed: keep the
-        // panel (from the local summary or as it is); the collector itself retries and never works
-        // without live access. Any other answer is a real loss of access and falls to the entry screen below.
-        setNotice('');
-      } else {
-        previouslyAuthorized.current = false; setAuthorized(false); setVerified(false); optimistic.current = false;
-        if (!loginFailure.current) setNotice(result.code === 'ACCESS_NOT_CONFIGURED'
-          ? 'A configuração do acesso ainda não foi concluída.'
-          : result.code === 'ACCESS_CLEANUP_PENDING' ? 'A limpeza anterior ainda não terminou. Use Entrar no Ecossistema para repetir a verificação segura.'
-          : result.code === 'SERVER_REVOCATION_PENDING' ? 'A revogação do dispositivo anterior ainda precisa ser confirmada no Ecossistema.'
-          : result.code === 'CLOCK_OUT_OF_SYNC' ? COLLECTOR_CODES.CLOCK_OUT_OF_SYNC
-          : result.pairingCode ? 'Pedido iniciado. No navegador, confira o código e clique em Autorizar este computador.'
-          : 'Entre no Ecossistema para usar o coletor neste computador.');
+      if (!granted(result)) { notGranted(result); return; }
+      if (!previouslyAuthorized.current) {
+        await initializeLocalSettings();
+        // Painted once, before the panel opens. A panel already open (from the local summary)
+        // paints its own preference: a later check must never put an older theme back.
+        if (!optimistic.current) paintTheme(readTheme());
       }
+      const confirmed = await (await bridge()).get_institutional_access_status();
+      if (!isCurrent(current)) return;
+      if (!granted(confirmed)) {
+        closeAccess(); setNotice('O acesso foi encerrado. Entre novamente no Ecossistema.'); return;
+      }
+      previouslyAuthorized.current = true; loginFailure.current = null; setAuthorized(true); setVerified(true); setNotice('');
     } catch (error) {
-      if (mounted.current && current === epoch.current && !optimistic.current) {
-        previouslyAuthorized.current = false; setAuthorized(false); setVerified(false);
-        if (!loginFailure.current) setNotice(error instanceof Error ? error.message : 'Não foi possível verificar o acesso.');
-      }
+      if (isCurrent(current) && !optimistic.current) checkFailed(error);
     } finally { if (checking.current === current) checking.current = null; }
   }, []);
   const optimistic = useRef(false);
@@ -233,7 +250,7 @@ export default function InstitutionalAccess() {
     {(pairingCode || cleanupPending) && <Button variant="ghost" isDisabled={busy} onPress={() => { void logout(); }}>{cleanupPending ? 'Concluir saída' : 'Cancelar autorização'}</Button>}
     {recoveryPanel()}
     {recoveryNotice && <p role="alert">{recoveryNotice}</p>}
-    {notice && <p role="status">{notice}</p>}<p className="muted">O login é feito no navegador. Não informe sua senha neste programa.</p>
-    {pairingCode && <p role="status">O navegador deve mostrar este mesmo código: <strong>{pairingCode}</strong></p>}
+    {notice && <p><output className="contents">{notice}</output></p>}<p className="muted">O login é feito no navegador. Não informe sua senha neste programa.</p>
+    {pairingCode && <p><output className="contents">O navegador deve mostrar este mesmo código: <strong>{pairingCode}</strong></output></p>}
   </section></main>;
 }

@@ -1,5 +1,5 @@
 import type { HistoryEntry, ReportSchedule, SharedSchedule } from '../collector';
-import { DAY_NAMES, MAX_EVERY_MINUTES, editorDay, isTime, nextFrom, serverDay, toMinutes, toTime } from './periods';
+import { DAY_NAMES, MAX_EVERY_MINUTES, editorDay, isTime, nextFrom, reaches, serverDay, toMinutes, toTime } from './periods';
 import { isStepFailure } from './runs';
 
 /** Ecossistema rule (frequencyReportScheduleV2): the report runs every 30 minutes or more. */
@@ -10,7 +10,7 @@ export const DEFAULT_REPORT: ReportSchedule = {
 
 /** The report's times of a day ('HH:MM'), as the Coletor runs them. */
 export function reportTimes(schedule: ReportSchedule | null | undefined): string[] {
-  if (!schedule?.enabled || !isTime(schedule.from) || !isTime(schedule.to) || !(schedule.every >= REPORT_MIN_EVERY)) return [];
+  if (!schedule?.enabled || !isTime(schedule.from) || !isTime(schedule.to) || !reaches(schedule.every, REPORT_MIN_EVERY)) return [];
   const times: string[] = [];
   for (let m = toMinutes(schedule.from); m <= toMinutes(schedule.to); m += schedule.every) times.push(toTime(m));
   return times;

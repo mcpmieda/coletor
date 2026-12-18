@@ -51,7 +51,11 @@ export default function SettingsPage({ state, tray }: Readonly<{ state: ColetorS
   async function run<T>(work: Parameters<typeof call<T>>[0], done?: (value: T) => void, message?: string) {
     if (busy) return false;
     setBusy(true);
-    try { const value = await call(work); done?.(value); if (message) notify.success(message); return true; }
+    try {
+      const value = await call(work); done?.(value);
+      if (message) notify.success(message);
+      return true;
+    }
     catch (e) { notify.danger(e instanceof Error ? e.message : 'Não foi possível concluir.'); return false; }
     finally { setBusy(false); }
   }

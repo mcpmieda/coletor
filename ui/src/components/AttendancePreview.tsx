@@ -5,7 +5,7 @@ import { SelectField, StatusChip } from '../ui';
 import { STATE_LABELS, type Preview } from '../types';
 import { byText } from '../order';
 const PAGE_SIZE = 24;
-export default function AttendancePreview({ preview }: { preview: Preview }) {
+export default function AttendancePreview({ preview }: Readonly<{ preview: Preview }>) {
   const { snapshot } = preview;
   const [student, setStudent] = useState('all');
   const [month, setMonth] = useState('all');
