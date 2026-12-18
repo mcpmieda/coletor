@@ -14,6 +14,9 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
+# Redirects to the denied destination: GET by 302, POST kept by 307 and 308.
+DENIED_REDIRECTS = {'/qa-redirect-get': 302, '/qa-post307': 307, '/qa-post308': 308}
+
 
 class SyntheticHttps:
     def __init__(self, html):
@@ -31,6 +34,7 @@ class SyntheticHttps:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'
             def log_message(self, *_):
+                # Quiet on purpose: no line per synthetic request on stderr.
                 pass
             def do_GET(self):
                 self.reply()
@@ -42,9 +46,8 @@ class SyntheticHttps:
             def reply(self):
                 path = urlsplit(self.path).path
                 owner.alpns.append(self.connection.selected_alpn_protocol())
-                if path in ('/qa-redirect-get', '/qa-post307', '/qa-post308'):
-                    status = 302 if path.endswith('get') else 307 if path.endswith('307') else 308
-                    self.send_response(status)
+                if path in DENIED_REDIRECTS:
+                    self.send_response(DENIED_REDIRECTS[path])
                     self.send_header('Location', owner.destination)
                     body = b''
                 elif path == '/qa-allowed-redirect':

@@ -22,6 +22,7 @@ import struct
 SOURCE = re.compile(r"ColetorFrequencia-(\d+\.\d+\.\d+)-windows-x64-setup-candidato\.exe\Z")
 FULL_SHA = re.compile(r"[0-9a-f]{40}\Z")
 MANIFEST = 'atualizacao.json'
+SHA256_SUFFIX = '.sha256'
 # No space: Release assets turn spaces into dots. Always at releases/latest/download/Instalar-Coletor.exe.
 BOOTSTRAP = 'Instalar-Coletor.exe'
 BOOTSTRAP_MINIMUM = 8_000
@@ -88,12 +89,12 @@ def original_setup(artifact_dir: Path, *, minimum_bytes: int) -> tuple[Path, str
     if any(not p.is_file() or p.is_symlink() for p in files):
         raise ValueError('artifact-must-contain-only-files')
     installers = [p for p in files if SOURCE.fullmatch(p.name)]
-    if len(installers) != 1 or set(files) != {installers[0], Path(str(installers[0]) + '.sha256'),
+    if len(installers) != 1 or set(files) != {installers[0], Path(str(installers[0]) + SHA256_SUFFIX),
                                               artifact_dir / BOOTSTRAP}:
         raise ValueError('artifact-must-have-one-setup-its-sha256-and-the-first-install-program')
     setup = installers[0]
     version = SOURCE.fullmatch(setup.name).group(1)
-    checksum = Path(str(setup) + '.sha256').read_text(encoding='ascii').strip()
+    checksum = Path(str(setup) + SHA256_SUFFIX).read_text(encoding='ascii').strip()
     exact = re.fullmatch(r'([a-fA-F0-9]{64})\s{2}([^\r\n]+)', checksum)
     if not exact or exact.group(2) != setup.name:
         raise ValueError('invalid-setup-sha256-sidecar')
@@ -123,11 +124,11 @@ def stage_release(artifact_dir: Path, output: Path, *, head_sha: str, run_id: in
     if digest(target) != expected:
         target.unlink(missing_ok=True)
         raise ValueError('copied-setup-sha256-mismatch')
-    (output / (name + '.sha256')).write_text(f'{expected}  {name}\n', encoding='ascii')
+    (output / (name + SHA256_SUFFIX)).write_text(f'{expected}  {name}\n', encoding='ascii')
     manifest = {'versao': version, 'arquivo': name, 'sha256': expected, 'tamanho': target.stat().st_size}
     (output / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     shutil.copyfile(artifact_dir / BOOTSTRAP, output / BOOTSTRAP)
-    return {'tag': f'v{version}', 'versao': version, 'arquivos': [name, name + '.sha256', MANIFEST, BOOTSTRAP],
+    return {'tag': f'v{version}', 'versao': version, 'arquivos': [name, name + SHA256_SUFFIX, MANIFEST, BOOTSTRAP],
             'titulo': f'Coletor {version}',
             'notas': f'Instalador testado no Windows pela execução {run_id} (commit {head_sha}).\n\n'
                      f'SHA-256: `{expected}`'}

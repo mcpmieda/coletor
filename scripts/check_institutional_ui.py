@@ -11,6 +11,9 @@ import threading
 from playwright.sync_api import expect, sync_playwright
 from coletor.server import PreviewServer
 
+SETTINGS_CALLS_JS = "window.__fixture.settingsCalls"
+REOPEN_BROWSER_BUTTON = 'Abrir navegador novamente'
+
 server = PreviewServer(0)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 out = Path(os.environ.get("QA_OUTPUT", "artifacts/institutional-ui"))
@@ -46,7 +49,7 @@ try:
         page.goto(f"http://127.0.0.1:{server.server_address[1]}/#coletor-desktop")
         expect(page.get_by_role("heading", name="Entrar no Ecossistema")).to_be_visible()
         expect(page.get_by_role("button", name="Usar dados de exemplo")).to_have_count(0)
-        assert page.evaluate("window.__fixture.settingsCalls") == 0
+        assert page.evaluate(SETTINGS_CALLS_JS) == 0
         assert page.locator('input[type=password]').count() == 0
         # The exact production loop: native "Sim" fails, then automatic
         # authorization polling wrongly replaces the failure with the default.
@@ -62,11 +65,11 @@ try:
         page.evaluate("window.__fixture.loginErrorCode='LOGIN_UNAVAILABLE';window.__fixture.pairingCode='654321'")
         page.get_by_role('button', name='Entrar no Ecossistema').click()
         expect(page.get_by_text('Código: LOGIN_UNAVAILABLE.', exact=False)).to_be_visible()
-        expect(page.get_by_role('button', name='Abrir navegador novamente')).to_be_visible()
+        expect(page.get_by_role('button', name=REOPEN_BROWSER_BUTTON)).to_be_visible()
         page.evaluate("window.dispatchEvent(new Event('focus'))")
-        expect(page.get_by_role('button', name='Abrir navegador novamente')).to_be_visible()
+        expect(page.get_by_role('button', name=REOPEN_BROWSER_BUTTON)).to_be_visible()
         page.evaluate("window.__fixture.loginErrorCode=null")
-        page.get_by_role('button', name='Abrir navegador novamente').click()
+        page.get_by_role('button', name=REOPEN_BROWSER_BUTTON).click()
         expect(page.get_by_text('654321', exact=True)).to_be_visible()
         assert page.evaluate("window.__fixture.loginCalls") == 5
         expect(page.get_by_text('Pedido iniciado. No navegador, confira o código', exact=False)).to_be_visible()
@@ -84,12 +87,12 @@ try:
         page.evaluate("window.__fixture.code=undefined")
         page.evaluate("window.__fixture.authorized=true;window.dispatchEvent(new Event('coletoraccesschanged'))")
         expect(page.get_by_role("heading", name="Tarefas", level=1)).to_be_visible()
-        assert page.evaluate("window.__fixture.settingsCalls") > 0
-        settings_calls = page.evaluate("window.__fixture.settingsCalls")
+        assert page.evaluate(SETTINGS_CALLS_JS) > 0
+        settings_calls = page.evaluate(SETTINGS_CALLS_JS)
         status_calls = page.evaluate("window.__fixture.statusCalls")
         page.evaluate("window.dispatchEvent(new Event('coletoraccesschanged'))")
         page.wait_for_function("before => window.__fixture.statusCalls >= before + 2", arg=status_calls)
-        assert page.evaluate("window.__fixture.settingsCalls") == settings_calls, "Authorization polling must not reload preferences"
+        assert page.evaluate(SETTINGS_CALLS_JS) == settings_calls,"Authorization polling must not reload preferences"
         page.screenshot(path=str(out / "synthetic-authorized.png"), full_page=True)
         page.evaluate("window.__fixture.defer=true;window.dispatchEvent(new Event('coletoraccesschanged'))")
         page.wait_for_function("window.__fixture.pending.length>0")
