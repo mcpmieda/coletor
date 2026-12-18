@@ -65,8 +65,8 @@ class AnimationTests(unittest.TestCase):
         for gesture in ("fox-ear", "fox-ear-right", "fox-ears", "fox-bob"):
             self.assertIn(gesture, frames)
         # Only head frames exist at icon size; every frame has a real asset.
-        self.assertTrue(set(frames) <= {"fox-idle", "fox-blink", "fox-ear", "fox-ear-right",
-                                        "fox-ears", "fox-bob"})
+        self.assertLessEqual(set(frames), {"fox-idle", "fox-blink", "fox-ear", "fox-ear-right",
+                                           "fox-ears", "fox-bob"})
         # Lively, not frantic: more than half the beats rest on the neutral face.
         self.assertGreaterEqual(frames.count("fox-idle") / len(frames), 0.5)
         # Frequent but calm gestures: at most 1.8 seconds of rest,

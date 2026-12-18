@@ -100,8 +100,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(updater.read_manifest(json.dumps(good).encode()), good)
         for change in ({'arquivo': 'outro.exe'}, {'versao': '0.4'}, {'sha256': 'A' * 64}, {'tamanho': 10},
                        {'tamanho': updater.SETUP_LIMIT + 1}, {'tamanho': '1200000'}, {'extra': 1}):
-            with self.subTest(change=change), self.assertRaises(updater.UpdateError):
-                updater.read_manifest(json.dumps({**good, **change}).encode())
+            with self.subTest(change=change):
+                raw_manifest = json.dumps({**good, **change}).encode()
+                with self.assertRaises(updater.UpdateError):
+                    updater.read_manifest(raw_manifest)
         with self.assertRaises(updater.UpdateError):
             updater.read_manifest(b'\xff')
 
@@ -136,29 +138,35 @@ class DownloadTests(unittest.TestCase):
     def test_redirect_to_another_host_is_refused(self):
         raw = setup_bytes()
         routes = self.routes(raw, location='https://example.com/x')
+        manifest, connect = manifest_for('0.4.330', raw), connector(routes, self.log)
         with self.assertRaisesRegex(updater.UpdateError, 'host-not-allowed'):
-            updater.download_setup(manifest_for('0.4.330', raw), self.folder, connector(routes, self.log))
+            updater.download_setup(manifest, self.folder, connect)
         routes = self.routes(raw, location='http://release-assets.githubusercontent.com/x?sig=1')
+        manifest, connect = manifest_for('0.4.330', raw), connector(routes, self.log)
         with self.assertRaisesRegex(updater.UpdateError, 'host-not-allowed'):
-            updater.download_setup(manifest_for('0.4.330', raw), self.folder, connector(routes, self.log))
+            updater.download_setup(manifest, self.folder, connect)
 
     def test_wrong_bytes_or_size_leave_nothing_behind(self):
         raw = setup_bytes()
         other = raw[:-1] + b'\1'
+        manifest, connect = manifest_for('0.4.330', raw), connector(self.routes(other), self.log)
         with self.assertRaisesRegex(updater.UpdateError, 'checksum-mismatch'):
-            updater.download_setup(manifest_for('0.4.330', raw), self.folder, connector(self.routes(other), self.log))
+            updater.download_setup(manifest, self.folder, connect)
         bigger = raw + b'\0'
+        manifest, connect = manifest_for('0.4.330', raw), connector(self.routes(bigger), self.log)
         with self.assertRaisesRegex(updater.UpdateError, 'size-mismatch'):
-            updater.download_setup(manifest_for('0.4.330', raw), self.folder, connector(self.routes(bigger), self.log))
+            updater.download_setup(manifest, self.folder, connect)
         not_pe = b'XX' + raw[2:]
+        manifest, connect = manifest_for('0.4.330', not_pe), connector(self.routes(not_pe), self.log)
         with self.assertRaisesRegex(updater.UpdateError, 'checksum-mismatch'):
-            updater.download_setup(manifest_for('0.4.330', not_pe), self.folder, connector(self.routes(not_pe), self.log))
+            updater.download_setup(manifest, self.folder, connect)
         self.assertEqual(list(self.folder.iterdir()), [])
 
     def test_manifest_size_is_limited(self):
         routes = {('github.com', '/m'): lambda: Response(200, b'x' * (updater.MANIFEST_LIMIT + 1))}
+        connect = connector(routes, self.log)
         with self.assertRaisesRegex(updater.UpdateError, 'too-large'):
-            updater.fetch_small('https://github.com/m', connect=connector(routes, self.log))
+            updater.fetch_small('https://github.com/m', connect=connect)
 
 
 class UpdaterTests(unittest.TestCase):
@@ -237,8 +245,9 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(list(folder.iterdir()), [])
 
     def test_no_disk_space_downloads_nothing(self):
+        item = self.make(space=lambda folder, size: False)
         with self.assertRaisesRegex(updater.UpdateError, 'disk-full'):
-            self.make(space=lambda folder, size: False).check_once()
+            item.check_once()
         self.assertEqual(self.launched, [])
 
     def test_waits_for_a_safe_moment_and_enough_battery(self):
@@ -487,7 +496,7 @@ class UpdateWithoutAccessTests(unittest.TestCase):
 
     def test_the_updater_is_given_this_rule(self):
         source = (ROOT / 'app/coletor/desktop.py').read_text(encoding='utf-8')
-        self.assertTrue('safe_now=api._update_allowed,' in source)
+        self.assertIn('safe_now=api._update_allowed,', source)
 
 
 class LoopTests(unittest.TestCase):
