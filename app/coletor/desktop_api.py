@@ -144,14 +144,21 @@ class DesktopApi(PreviewApi):
                 wait = min(max_interval, interval * (1 if attempt < 30 else 2 ** min(4, (attempt - 30) // 10 + 1)))
                 if self._resume_stop.wait(wait): return False
             attempt += 1
-            status = self._access.status()
-            if status.get('authenticated') and status.get('authorized'):
-                result = self._operational(self._collector.activate)
-                if 'error' not in result: return True
-            elif status.get('code') not in {'ACCESS_UNAVAILABLE', 'LOGIN_UNAVAILABLE', 'CLOCK_OUT_OF_SYNC'}:
-                self._alert('ACCESS_REQUIRED')
-                return False
+            outcome = self._resume_attempt()
+            if outcome is not None: return outcome
         return False
+
+    def _resume_attempt(self):
+        """One try of _resume_collection: True once collecting, False when the access needs the
+        operator, None to try again later (no network, or the activation failed)."""
+        status = self._access.status()
+        if status.get('authenticated') and status.get('authorized'):
+            result = self._operational(self._collector.activate)
+            if 'error' not in result: return True
+        elif status.get('code') not in {'ACCESS_UNAVAILABLE', 'LOGIN_UNAVAILABLE', 'CLOCK_OUT_OF_SYNC'}:
+            self._alert('ACCESS_REQUIRED')
+            return False
+        return None
 
     def _start_resume(self):
         # One at a time: the opening of the program and a new authorization may both ask for it.
@@ -338,19 +345,8 @@ class DesktopApi(PreviewApi):
                 return {'error':'Sem conexão. Aguarde para conferir os recibos; não descarte por falha temporária.',
                         'code':'ACCESS_UNAVAILABLE'}
             if status.get('authenticated') and status.get('authorized'):
-                try:
-                    self._collector._bind_storage()
-                    current=self._collector._storage.recovery_status()
-                except StorageError as error:
-                    current=self._collector._storage.recovery_status()
-                    if error.code!='PENDING_BATCHES' and not (current['pending'] and current['unreadable']):
-                        return {'error':'Não foi possível conferir a fila cifrada.','code':error.code}
-                else:
-                    # A still-readable queue must use server receipts; an
-                    # unreadable prior-generation DPAPI blob cannot do so.
-                    if not (current['pending'] and current['unreadable']):
-                        return {'error':'O computador está autorizado. Consulte primeiro os recibos pelo descarte normal.',
-                                'code':'ACCESS_REQUIRED'}
+                refused=self._authorized_discard_refusal()
+                if refused is not None: return refused
             summary=self._collector._storage.recovery_status()
             if not summary['pending']:
                 return {'ok':True,'discarded':False}
@@ -365,6 +361,24 @@ class DesktopApi(PreviewApi):
             return {'error':'O Windows não conseguiu verificar ou alterar a fila local.',
                     'code':error.code}
         finally: self._collector._operation.release()
+
+    def _authorized_discard_refusal(self):
+        """Python-only, for discard_local_pending_collection on an authorized computer: the refusal,
+        or None when the local discard may go on. A StorageError while rereading the status reaches the caller."""
+        try:
+            self._collector._bind_storage()
+            current=self._collector._storage.recovery_status()
+        except StorageError as error:
+            current=self._collector._storage.recovery_status()
+            if error.code!='PENDING_BATCHES' and not (current['pending'] and current['unreadable']):
+                return {'error':'Não foi possível conferir a fila cifrada.','code':error.code}
+        else:
+            # A still-readable queue must use server receipts; an
+            # unreadable prior-generation DPAPI blob cannot do so.
+            if not (current['pending'] and current['unreadable']):
+                return {'error':'O computador está autorizado. Consulte primeiro os recibos pelo descarte normal.',
+                        'code':'ACCESS_REQUIRED'}
+        return None
 
     def get_institutional_access_status(self):
         status = self._access.status()

@@ -26,13 +26,28 @@ def tray_text(collector, activity):
     return "Coletor · Coleta desligada · " + TEXT[activity]
 
 
-def hides_on_close(user_closing, quitting, collector, registered):
+# collector is unused on purpose (the docstring says why); _closing and the tests pass it.
+def hides_on_close(user_closing, quitting, collector, registered):  # NOSONAR
     """The window's X only hides the panel when the tray is registered.
 
     Explicit exit and Windows shutdown/logoff still close normally. A temporary
     status failure, paused collection or inactive account must not end the app.
     """
     return bool(user_closing and not quitting and registered)
+
+
+def _menu_header(status):
+    """(active, paused, trouble, text) of the menu's first line for the collector status."""
+    active, paused = bool(status.get("active")), bool(status.get("localPaused"))
+    text = COLLECTOR_TEXT.get(status.get("state"), "Coleta desligada") if active else "Coleta desligada"
+    if active and paused: text = "Pausada neste computador"
+    if active and offline(status): text = "Sem conexão, tentando de novo"
+    trouble = (not active) or (status.get("state") in {"error", "login-required"} and not offline(status))
+    if active and not trouble and not paused:
+        # Like the Atualizador's "Ativo · 1 tarefa(s)": what this PC collects.
+        chosen = status.get("selectedClasses")
+        text += " · todas as turmas" if status.get("classesMode", "all") == "all" or chosen is None else f" · {chosen} turma(s)"
+    return active, paused, trouble, text
 
 
 class WindowsFormsTray:
@@ -162,15 +177,7 @@ class WindowsFormsTray:
     def _menu_opening(self, *_):
         if self.theme_provider: self._fox_menu.set_theme(self.theme_provider())
         status = self._collector_status() or {}
-        active, paused = bool(status.get("active")), bool(status.get("localPaused"))
-        text = COLLECTOR_TEXT.get(status.get("state"), "Coleta desligada") if active else "Coleta desligada"
-        if active and paused: text = "Pausada neste computador"
-        if active and offline(status): text = "Sem conexão, tentando de novo"
-        trouble = (not active) or (status.get("state") in {"error", "login-required"} and not offline(status))
-        if active and not trouble and not paused:
-            # Like the Atualizador's "Ativo · 1 tarefa(s)": what this PC collects.
-            chosen = status.get("selectedClasses")
-            text += " · todas as turmas" if status.get("classesMode", "all") == "all" or chosen is None else f" · {chosen} turma(s)"
+        active, paused, trouble, text = _menu_header(status)
         self._status_item.Text = "Coletor\n" +("!" if trouble else "") + text
         self._collect_item.Enabled = active and not paused and status.get("state") != "collecting" and self.collect_action is not None
         self._pause_item.Text = "Retomar a coleta" if paused else "Pausar a coleta"

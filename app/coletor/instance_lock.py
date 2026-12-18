@@ -49,8 +49,11 @@ class ShowRequests:
         self._kernel.SetEvent(self._handle)
 
 
-def QuitRequests():
-    return ShowRequests(QUIT_EVENT)
+class QuitRequests(ShowRequests):
+    """The installer's request to quit (QUIT_EVENT), listened to like a request to show."""
+
+    def __init__(self, name=QUIT_EVENT):
+        super().__init__(name)
 
 
 class CollectorInstance:
