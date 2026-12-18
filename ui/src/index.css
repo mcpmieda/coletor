@@ -118,7 +118,6 @@ td strong { font-weight: 500; }
   .schedule-rule { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .schedule-day { grid-column: auto; }.schedule-actions > div { display: grid; grid-template-columns: minmax(0, 1fr); }
 }
-/* The fox occupies its own sidebar space; it never floats over controls. */
 .sidebar-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 18px; }
 .sidebar-bottom .sidebar-footer { margin-top: 0; }
 .brand-fox { background: transparent; }
