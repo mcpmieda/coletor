@@ -105,22 +105,29 @@ class ReaderTests(unittest.TestCase):
 
     def test_only_the_asked_columns_and_this_school(self):
         for extra in ('NIS', 'CPF filiação 1', 'Telefone', 'E-mail', 'Tipo sanguíneo'):  # Never asked for.
+            workbook = xlsx([line() + ['dado sintetico']], titles=TITLES + [extra])
             with self.assertRaisesRegex(ValueError, 'Coluna não reconhecida'):
-                rows_from_workbook(xlsx([line() + ['dado sintetico']], titles=TITLES + [extra]))
+                rows_from_workbook(workbook)
+        workbook = xlsx([line() + ['BA']], titles=TITLES + ['UF emissor'])
         with self.assertRaisesRegex(ValueError, 'Coluna não reconhecida'):  # The same column twice.
-            rows_from_workbook(xlsx([line() + ['BA']], titles=TITLES + ['UF emissor']))
+            rows_from_workbook(workbook)
         # A column that did not come is named, so the failure says what is missing.
+        workbook = xlsx([line()[:-1]], titles=TITLES[:-1])
         with self.assertRaisesRegex(ValueError, r'Colunas ausentes no relatório: TEA/AUTISMO\.'):
-            rows_from_workbook(xlsx([line()[:-1]], titles=TITLES[:-1]))
+            rows_from_workbook(workbook)
         without = [i for i, title in enumerate(TITLES) if title not in ('CPF', 'Filiação 1')]
+        workbook = xlsx([[line()[i] for i in without]], titles=[TITLES[i] for i in without])
         with self.assertRaisesRegex(ValueError, r'Colunas ausentes no relatório: CPF, FILIACAO 1\.'):
-            rows_from_workbook(xlsx([[line()[i] for i in without]], titles=[TITLES[i] for i in without]))
+            rows_from_workbook(workbook)
+        workbook = xlsx([line(school='OUTRA ESCOLA SINTETICA')])
         with self.assertRaisesRegex(ValueError, 'escola reconhecida'):
-            rows_from_workbook(xlsx([line(school='OUTRA ESCOLA SINTETICA')]))
+            rows_from_workbook(workbook)
+        workbook = xlsx([line()], date1904=True)
         with self.assertRaisesRegex(ValueError, 'Época de datas'):
-            rows_from_workbook(xlsx([line()], date1904=True))
+            rows_from_workbook(workbook)
+        workbook = xlsx([line()], formula=True)
         with self.assertRaisesRegex(ValueError, 'Conteúdo inválido'):
-            rows_from_workbook(xlsx([line()], formula=True))
+            rows_from_workbook(workbook)
         with self.assertRaises(ValueError):
             rows_from_workbook(b'not a zip')
 
@@ -320,7 +327,7 @@ class ReportRunTests(unittest.TestCase):
         history = [e for e in self.runtime.recent_history(50) if e['kind'].startswith('report-')]
         finished = [e for e in history if e['kind'] == 'report-finished']
         self.assertEqual(len(finished), 3)
-        self.assertEqual(finished[1].get('unchanged'), True)  # Newest first: the short one is the middle.
+        self.assertIs(finished[1].get('unchanged'), True)  # Newest first: the short one is the middle.
         self.assertEqual((finished[0]['sent'], finished[0]['unresolved'], finished[0]['conflicts']), (1, 1, 2))
 
     def test_the_enrolment_form_goes_only_to_the_ecossistema(self):

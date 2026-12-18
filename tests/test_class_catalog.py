@@ -43,7 +43,8 @@ class ClassCatalogTests(unittest.TestCase):
 
     def test_unknown_context_login_duplicates_and_foreign_links_fail_closed(self):
         for changes in ({'context_school':False},{'password_form':True},{'recognized_table':False},{'search_present':False}):
-            with self.assertRaises(ValueError):catalog_from_observation({**observed(),**changes},2026)
+            data={**observed(),**changes}
+            with self.assertRaises(ValueError):catalog_from_observation(data,2026)
         for href in ('https://unapproved.invalid/vinculoAlunoExibirTurma.php?ct=11',
                      'vinculoAlunoExibirTurma.php?ct=11&token=SYNTHETIC_ONLY','aluno.php?id=11'):
             data=observed();data['rows'][0]['links']=[href]
@@ -63,7 +64,8 @@ class ClassCatalogTests(unittest.TestCase):
 
     def test_columns_must_be_found_by_header_title(self):
         # Column count/order is free; a missing or duplicated title fails closed.
-        with self.assertRaises(ValueError):catalog_from_observation({**observed(),'columns_recognized':False},2026)
+        data={**observed(),'columns_recognized':False}
+        with self.assertRaises(ValueError):catalog_from_observation(data,2026)
         data=observed();del data['columns_recognized']
         with self.assertRaises(ValueError):catalog_from_observation(data,2026)
 

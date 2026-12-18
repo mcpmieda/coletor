@@ -5,6 +5,7 @@ method that accepts collection payloads, identities, HTML or proof material.
 """
 from datetime import datetime, timezone, timedelta
 import copy
+import functools
 import re
 import threading
 import time
@@ -74,6 +75,10 @@ UPDATE_TAIL_SECONDS = 120
 # Shorter than AGENDA_LEAD_SECONDS (ecossistema#1450, finding 1): a time created or moved in the ADM at
 # least 10 min ahead is always seen before its near window starts.
 QUIET_REFRESH_SECONDS = 540
+# A time of the agendas, 'HH:MM' from 00:00 to 23:59.
+TIME_PATTERN = r'(?:[01]\d|2[0-3]):[0-5]\d'
+# Every sourceVersion sent to the Ecossistema is a SHA-256 digest with this prefix.
+SHA256_PREFIX = 'sha256:'
 
 
 def school_zone(settings, report=False):
@@ -119,31 +124,35 @@ def validate_schedule(schedule):
     if not isinstance(rules, list) or len(rules) != 14: raise FrequencyError('invalid-request')
     keys = set()
     for rule in rules:
-        if (not isinstance(rule, dict) or set(rule) != {'weekday', 'shift', 'enabled', 'times', 'recheck'}
-                or type(rule['weekday']) is not int or not 0 <= rule['weekday'] <= 6
-                or rule['shift'] not in {'matutino', 'vespertino'} or type(rule['enabled']) is not bool
-                or not isinstance(rule['times'], list) or len(rule['times']) > MAX_DAILY_TIMES): raise FrequencyError('invalid-request')
-        key = (rule['weekday'], rule['shift'])
-        if key in keys: raise FrequencyError('invalid-request')
-        keys.add(key)
-        times = rule['times']
-        if any(not isinstance(t, str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', t) for t in times):
-            raise FrequencyError('invalid-request')
-        if len(set(times)) != len(times): raise FrequencyError('invalid-request')
-        recheck = rule['recheck']
-        if recheck is not None and (not isinstance(recheck, str) or not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', recheck)
-                                    or any(t >= recheck for t in times)): raise FrequencyError('invalid-request')
-        if len(times) + (1 if recheck is not None else 0) > MAX_DAILY_TIMES: raise FrequencyError('invalid-request')
+        _validate_schedule_rule(rule, keys)
     return copy.deepcopy(schedule)
+
+
+def _validate_schedule_rule(rule, keys):
+    """One weekday and shift of the agenda; `keys` holds the (weekday, shift) pairs already seen."""
+    if (not isinstance(rule, dict) or set(rule) != {'weekday', 'shift', 'enabled', 'times', 'recheck'}
+            or type(rule['weekday']) is not int or not 0 <= rule['weekday'] <= 6
+            or rule['shift'] not in {'matutino', 'vespertino'} or type(rule['enabled']) is not bool
+            or not isinstance(rule['times'], list) or len(rule['times']) > MAX_DAILY_TIMES): raise FrequencyError('invalid-request')
+    key = (rule['weekday'], rule['shift'])
+    if key in keys: raise FrequencyError('invalid-request')
+    keys.add(key)
+    times = rule['times']
+    if any(not isinstance(t, str) or not re.fullmatch(TIME_PATTERN, t) for t in times):
+        raise FrequencyError('invalid-request')
+    if len(set(times)) != len(times): raise FrequencyError('invalid-request')
+    recheck = rule['recheck']
+    if recheck is not None and (not isinstance(recheck, str) or not re.fullmatch(TIME_PATTERN, recheck)
+                                or any(t >= recheck for t in times)): raise FrequencyError('invalid-request')
+    if len(times) + (1 if recheck is not None else 0) > MAX_DAILY_TIMES: raise FrequencyError('invalid-request')
 
 
 def validate_report_schedule(schedule):
     """The student report's agenda (frequencyReportScheduleV2): every `every` minutes (30 or more)
     from `from` to `to` on the chosen weekdays (0 = Sunday)."""
-    time_pattern = r'(?:[01]\d|2[0-3]):[0-5]\d'
     if (not isinstance(schedule, dict) or set(schedule) != REPORT_KEYS or type(schedule['enabled']) is not bool
             or type(schedule['every']) is not int or not 30 <= schedule['every'] <= 720
-            or not all(isinstance(schedule[k], str) and re.fullmatch(time_pattern, schedule[k]) for k in ('from', 'to'))
+            or not all(isinstance(schedule[k], str) and re.fullmatch(TIME_PATTERN, schedule[k]) for k in ('from', 'to'))
             or schedule['from'] > schedule['to'] or not isinstance(schedule['weekdays'], list)
             or any(type(d) is not int or not 0 <= d <= 6 for d in schedule['weekdays'])
             or len(set(schedule['weekdays'])) != len(schedule['weekdays'])):
@@ -161,16 +170,27 @@ def report_times(schedule):
     return [f'{m // 60:02d}:{m % 60:02d}' for m in range(start, end + 1, schedule['every'])]
 
 
+def _rule_times(rule):
+    """A rule's collection times, then its recheck when it has one."""
+    return [*rule['times'], *([rule['recheck']] if rule['recheck'] else [])]
+
+
+def _agenda_days(agenda, frequency):
+    """{weekday: times} of one agenda: the frequency's rules, or else the report's weekdays."""
+    days = {}
+    if frequency:
+        for r in agenda['rules']:
+            if r['enabled']: days.setdefault(r['weekday'], []).extend(_rule_times(r))
+    else:
+        for d in agenda['weekdays']: days.setdefault(d, []).extend(report_times(agenda))
+    return days
+
+
 def _agenda_times(schedule, report_schedule):
     """(zone, {weekday: times}) of every collection, recheck and report time (0 = Sunday)."""
     for agenda in (schedule, report_schedule):
         if not agenda: continue
-        days = {}
-        if agenda is schedule:
-            for r in agenda['rules']:
-                if r['enabled']: days.setdefault(r['weekday'], []).extend([*r['times'], *([r['recheck']] if r['recheck'] else [])])
-        else:
-            for d in agenda['weekdays']: days.setdefault(d, []).extend(report_times(agenda))
+        days = _agenda_days(agenda, agenda is schedule)
         yield ZoneInfo(agenda['timezone']), days
 
 
@@ -208,7 +228,7 @@ def missed_new_slots(old_status, old_at, new_status, now_ts):
             at = now.replace(hour=int(wall[:2]), minute=int(wall[3:]), second=0, microsecond=0)
             if since < at <= now: missed.add((now.date().isoformat(), shift, wall))
         return missed
-    except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError):
+    except (KeyError, TypeError, ValueError):  # ZoneInfoNotFoundError is a KeyError.
         return set()
 
 
@@ -286,8 +306,8 @@ def lessons_per_day(records):
     return {date: (n if n is not None or evidence[date] else typical) for date, n in counts.items()}
 
 
-def collection_payload(preview, source_class, server_class, fencing, request_id, timezone_name=DEFAULT_ZONE):
-    """Input is a Python worker result, never a bridged/user imported preview."""
+def _captured_students(preview, source_class, server_class):
+    """The students of a manual Smecel reading of this very class, the one the Centro links to it."""
     snapshot, capture = preview['snapshot'], preview['capture']
     if (preview.get('mode') != 'manual' or snapshot.get('source_format') != 'smecel-annual-v1'
             or capture.get('destination') != 'local_memory' or snapshot.get('year') != 2026
@@ -298,6 +318,11 @@ def collection_payload(preview, source_class, server_class, fencing, request_id,
     if not 1 <= len(students) <= MAX_STUDENTS: raise FrequencyError('source-invalid')
     if any(class_key(s.get('original_class')) != expected for s in students): raise FrequencyError('source-invalid')
     if len({s['source_student_ref'] for s in students}) != len(students): raise FrequencyError('source-invalid')
+    return students
+
+
+def _student_keys(records, students, source_class):
+    """{source_student_ref: recordKey} of the class's students."""
     keys, duplicates = {}, {}
     # The same name twice in a class (two enrolments of one student) is told apart by its ordinal.
     # The Smecel page may swap the two cards between captures, so the ordinal follows each card's
@@ -305,7 +330,7 @@ def collection_payload(preview, source_class, server_class, fencing, request_id,
     # breaks a tie. Otherwise every capture moved all their days from one card to the other
     # (owner request 21/10/2026).
     period = {}
-    for record in snapshot['records']:
+    for record in records:
         if record['state'] in LESSON_STATES:
             first, last = period.get(record['source_student_ref'], (record['date'], record['date']))
             period[record['source_student_ref']] = (min(first, record['date']), max(last, record['date']))
@@ -324,19 +349,40 @@ def collection_payload(preview, source_class, server_class, fencing, request_id,
                      'originalName': normalized_name, 'originalClass': normalized_class,
                      'duplicateOrdinal': duplicates[signature]}
         keys[student['source_student_ref']] = 'source:' + hashlib.sha256(canonical_frequency(reference)).hexdigest()
-    records = [{'recordKey': keys[s['source_student_ref']], 'originalName': s['display_name'],
-                'originalClass': s['original_class']} for s in students]
+    return keys
+
+
+def _record_state(record, cutoff):
+    """The state a diary position is sent with, or None when it is not sent (after the capture, or
+    no lesson at all)."""
+    if record['date'] > cutoff: return None
+    state = record['state']
+    # An FP before the Smecel's change is a lesson that never had a roll call: as before.
+    if state == 'pending' and record['date'] < PENDING_FROM: state = 'planned_unknown'
+    if state not in LESSON_STATES and state != 'unknown': return None
+    return state
+
+
+def _student_key(record, keys):
+    """The recordKey of a position's student: one the class does not list, or a lesson out of 1 to 6,
+    invalidates the whole reading."""
+    if record['source_student_ref'] not in keys or not 1 <= record['lesson'] <= 6: raise FrequencyError('source-invalid')
+    return keys[record['source_student_ref']]
+
+
+def _absence_mark(key, record, state):
+    """An absence ('X') or a justified absence ('J') of the diary, as sent."""
+    return {'recordKey': key, 'date': record['date'], 'slot': record['lesson'],
+            'mark': 'X' if state == 'absent' else 'J'}
+
+
+def _diary_positions(records, keys, cutoff, day_lessons):
+    """(marks, coverage, unresolved days, pending) of the diary's positions up to the capture."""
     marks, coverage, unresolved_days, pending = [], {}, set(), {}
-    cutoff = datetime.fromtimestamp(stamp(capture['captured_at']), ZoneInfo(timezone_name)).date().isoformat()
-    day_lessons = lessons_per_day(snapshot['records'])
-    for record in snapshot['records']:
-        if record['date'] > cutoff: continue
-        state = record['state']
-        # An FP before the Smecel's change is a lesson that never had a roll call: as before.
-        if state == 'pending' and record['date'] < PENDING_FROM: state = 'planned_unknown'
-        if state not in LESSON_STATES and state != 'unknown': continue
-        if record['source_student_ref'] not in keys or not 1 <= record['lesson'] <= 6: raise FrequencyError('source-invalid')
-        key = keys[record['source_student_ref']]
+    for record in records:
+        state = _record_state(record, cutoff)
+        if state is None: continue
+        key = _student_key(record, keys)
         # A point past the day's last real lesson (the "6th lesson" of a five-lesson day) is no lesson.
         last = day_lessons.get(record['date'])
         if state == 'planned_unknown' and last is not None and record['lesson'] > last: continue
@@ -356,19 +402,42 @@ def collection_payload(preview, source_class, server_class, fencing, request_id,
             # A lesson the teacher has not marked yet: "a confirmar" until a point or an X replaces it.
             pending.setdefault((key, record['date']), set()).add(record['lesson'])
         if state in ('absent', 'excused_absent'):
-            marks.append({'recordKey': key, 'date': record['date'], 'slot': record['lesson'],
-                          'mark': 'X' if state == 'absent' else 'J'})
+            marks.append(_absence_mark(key, record, state))
+    return marks, coverage, unresolved_days, pending
+
+
+def collection_payload(preview, source_class, server_class, fencing, request_id, timezone_name=DEFAULT_ZONE):
+    """Input is a Python worker result, never a bridged/user imported preview."""
+    snapshot, capture = preview['snapshot'], preview['capture']
+    students = _captured_students(preview, source_class, server_class)
+    keys = _student_keys(snapshot['records'], students, source_class)
+    records = [{'recordKey': keys[s['source_student_ref']], 'originalName': s['display_name'],
+                'originalClass': s['original_class']} for s in students]
+    cutoff = datetime.fromtimestamp(stamp(capture['captured_at']), ZoneInfo(timezone_name)).date().isoformat()
+    day_lessons = lessons_per_day(snapshot['records'])
+    marks, coverage, unresolved_days, pending = _diary_positions(snapshot['records'], keys, cutoff, day_lessons)
     version = hashlib.sha256(canonical_frequency({'academicYear': 2026, 'sourceClassId': source_class['class_id'],
         'observedAt': capture['captured_at'], 'htmlSha256': capture['html_sha256'], 'parserVersion': 'smecel-annual-v4'})).hexdigest()
     return {'operation': 'collect', 'academicYear': 2026, 'requestId': request_id, 'fencingToken': fencing,
             'classId': server_class['classId'], 'expectedRevision': server_class['revision'],
-            'sourceVersion': 'sha256:' + version, 'sourceClassId': source_class['class_id'],
+            'sourceVersion': SHA256_PREFIX + version, 'sourceClassId': source_class['class_id'],
             'sourceClassLabel': source_class['name'], 'observedAt': capture['captured_at'], 'rosterComplete': False,
             'records': records, 'marks': marks,
             'coverage': [{'recordKey': k, 'date': d, 'slots': sorted(slots), 'complete': (k, d) not in unresolved_days,
                           # Only when there is one: a day without FP is sent exactly as before.
                           **({'pending': sorted(pending[(k, d)])} if (k, d) in pending else {})}
                          for (k, d), slots in sorted(coverage.items())]}
+
+
+class _ClassReads:
+    """The classes of a run still to read, and what the diaries that failed left behind
+    (FrequencyRuntime._collect_classes)."""
+
+    def __init__(self, pairs):
+        self.queue = list(pairs)  # (source, central) still to read, in order.
+        self.retried = {}  # class_id: (reason, read_ms) of a first read that is tried again at the end.
+        self.failed = []  # Names of the classes whose diary could not be read.
+        self.last_failed, self.previous = False, None  # The last read failed, and its class's name.
 
 
 class FrequencyRuntime:
@@ -463,26 +532,7 @@ class FrequencyRuntime:
         # this earlier local bound never overstates an existing lease deadline.
         requested_at = self._clock()
         value = self._status_request({'operation': 'status', 'academicYear': 2026})
-        try:
-            if (value['contractVersion'] != 2 or value['state'] != 'ready' or value['academicYear'] != 2026
-                    or not isinstance(value['classes'], list) or not isinstance(value['settings'], dict)):
-                raise ValueError()
-            server_time = stamp(value['serverTime'])
-            received_at = self._clock()
-            # For a synchronized client the server's timestamp must lie
-            # between local request start and response reception (allow 5s).
-            # This catches both signs of Windows clock drift without treating
-            # ordinary network latency as clock drift.
-            if server_time < requested_at - 5 or server_time > received_at + 5:
-                raise FrequencyError('CLOCK_OUT_OF_SYNC')
-            settings = value['settings']
-            if type(settings['revision']) is not int or settings['revision'] < 0 or type(settings['paused']) is not bool: raise ValueError()
-            if settings['schedule'] is not None: validate_schedule(settings['schedule'])
-            # A server before the automatic report has no reportSchedule: no report agenda.
-            if settings.get('reportSchedule') is not None: validate_report_schedule(settings['reportSchedule'])
-            for c in value['classes']:
-                if (type(c['classId']) is not int or c['classId'] < 1 or type(c['revision']) is not int
-                        or c['revision'] < 0 or not label(c['sourceClassLabel'])): raise ValueError()
+        try: received_at = self._checked_status(value, requested_at)
         except (KeyError, ValueError, TypeError): raise FrequencyError('unavailable') from None
         # Internal-only metadata; never exposed through the desktop bridge.
         value['_request_started_at'] = requested_at
@@ -509,6 +559,30 @@ class FrequencyRuntime:
             elif self._code == 'CLOCK_OUT_OF_SYNC':
                 self._state, self._code = 'reserve', None
         return value
+
+    def _checked_status(self, value, requested_at):
+        """Checks a status answer of the Ecossistema and returns when it arrived (local clock).
+        A malformed answer raises KeyError, ValueError or TypeError."""
+        if (value['contractVersion'] != 2 or value['state'] != 'ready' or value['academicYear'] != 2026
+                or not isinstance(value['classes'], list) or not isinstance(value['settings'], dict)):
+            raise ValueError()
+        server_time = stamp(value['serverTime'])
+        received_at = self._clock()
+        # For a synchronized client the server's timestamp must lie
+        # between local request start and response reception (allow 5s).
+        # This catches both signs of Windows clock drift without treating
+        # ordinary network latency as clock drift.
+        if server_time < requested_at - 5 or server_time > received_at + 5:
+            raise FrequencyError('CLOCK_OUT_OF_SYNC')
+        settings = value['settings']
+        if type(settings['revision']) is not int or settings['revision'] < 0 or type(settings['paused']) is not bool: raise ValueError()
+        if settings['schedule'] is not None: validate_schedule(settings['schedule'])
+        # A server before the automatic report has no reportSchedule: no report agenda.
+        if settings.get('reportSchedule') is not None: validate_report_schedule(settings['reportSchedule'])
+        for c in value['classes']:
+            if (type(c['classId']) is not int or c['classId'] < 1 or type(c['revision']) is not int
+                    or c['revision'] < 0 or not label(c['sourceClassLabel'])): raise ValueError()
+        return received_at
 
     def _committed(self, reply, payload):
         if (not isinstance(reply, dict) or reply.get('contractVersion') != 2 or reply.get('state') != 'committed'
@@ -560,7 +634,7 @@ class FrequencyRuntime:
         if status is None or answered is None or waiting or self._operation.locked(): return False
         if not 0 <= now - answered < QUIET_REFRESH_SECONDS: return False
         try: return not agenda_near(status['settings']['schedule'], status['settings'].get('reportSchedule'), now)
-        except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError): return False
+        except (KeyError, TypeError, ValueError): return False  # ZoneInfoNotFoundError is a KeyError.
 
     @staticmethod
     def _state_for(code):
@@ -594,17 +668,20 @@ class FrequencyRuntime:
             if blocks_source: self._source_blocked = True
             self._state = self._state_for(code)
             if code in {'lease-fenced', 'not-authorized', 'paused'}: self._lease = None
-        if code in TRANSIENT_CODES and not interrupted_run:
-            now = self._clock()
-            if changed or self._transient is None or self._transient[0] != code:
-                self._transient = (code, now, False)
-            if not self._transient[2] and now - self._transient[1] >= TRANSIENT_GRACE_SECONDS:
-                self._transient = (code, self._transient[1], True)
-                self._history.record('failure', code=code, label=label, reason=failure_reason(error))
+        if code in TRANSIENT_CODES and not interrupted_run: self._note_transient(error, code, changed, label)
         elif code not in QUIET_CODES and changed: self._history.record('failure', code=code, label=label, reason=failure_reason(error))
         if code in ALERT_CODES and changed:
             try: self._on_alert(code)
             except Exception: pass
+
+    def _note_transient(self, error, code, changed, label):
+        """A network or Ecossistema blip reaches the history only once it lasted TRANSIENT_GRACE_SECONDS."""
+        now = self._clock()
+        if changed or self._transient is None or self._transient[0] != code:
+            self._transient = (code, now, False)
+        if not self._transient[2] and now - self._transient[1] >= TRANSIENT_GRACE_SECONDS:
+            self._transient = (code, self._transient[1], True)
+            self._history.record('failure', code=code, label=label, reason=failure_reason(error))
 
     def public_status(self):
         count = getattr(self._source, 'saved_class_count', None)
@@ -695,12 +772,16 @@ class FrequencyRuntime:
         if deadline <= self._clock(): raise FrequencyError('lease-fenced')
         with self._lock:
             self._lease = {**reply, 'deadline': deadline}
-            if self._source_blocked: self._state, self._code = 'login-required', 'SOURCE_LOGIN_REQUIRED'
-            elif self._code not in {None, 'lease-busy', 'unavailable', 'CANCELLED', 'paused'}: self._state = 'error'
-            # Each class renews the lease: a run in progress stays 'collecting', so the window keeps
-            # its progress bar and the heartbeat reports the run (21/10/2026: it showed 'ready').
-            elif self._state == 'collecting': self._code = None
-            else: self._state, self._code = 'ready', None
+            self._show_lease_taken()
+
+    def _show_lease_taken(self):
+        """The state shown once a new concession is held. Called with self._lock held."""
+        if self._source_blocked: self._state, self._code = 'login-required', 'SOURCE_LOGIN_REQUIRED'
+        elif self._code not in {None, 'lease-busy', 'unavailable', 'CANCELLED', 'paused'}: self._state = 'error'
+        # Each class renews the lease: a run in progress stays 'collecting', so the window keeps
+        # its progress bar and the heartbeat reports the run (21/10/2026: it showed 'ready').
+        elif self._state == 'collecting': self._code = None
+        else: self._state, self._code = 'ready', None
 
     def _has_saved_selection(self):
         # This is only a cheap negative readiness check. A persisted choice is
@@ -737,7 +818,7 @@ class FrequencyRuntime:
         with self._lease_gate:
             with self._lock:
                 fencing = self._lease['fencingToken']
-                state = 'collecting' if self._state == 'collecting' else 'login-required' if self._source_blocked else 'error' if self._state == 'error' else 'ready'
+                state = self._heartbeat_state()
                 class_id = self._class
                 code = self._code.replace('-', '_').upper() if self._code and state in {'error', 'login-required'} else None
             request = {'operation': 'heartbeat', 'academicYear': 2026, 'requestId': str(uuid.uuid4()),
@@ -755,6 +836,13 @@ class FrequencyRuntime:
             if self._lease['fencingToken'] != fencing: return status
             self._lease['deadline'] = min(self._lease['deadline'], deadline)
         return status
+
+    def _heartbeat_state(self):
+        """The status a heartbeat reports. Called with self._lock held."""
+        if self._state == 'collecting': return 'collecting'
+        if self._source_blocked: return 'login-required'
+        if self._state == 'error': return 'error'
+        return 'ready'
 
     def tick(self):
         with self._lock:
@@ -775,6 +863,23 @@ class FrequencyRuntime:
             with self._lock: self._code, self._state = None, 'reserve'
         schedule = status['settings']['schedule']
         self._last_schedule = schedule
+        if not self._eligible_tick(status, schedule): return
+        # A school-wide lease is reserved only by collect(), after verifying
+        # real Smecel selections intersect the currently scheduled shifts.
+        # Keeping one while idle would starve a PC responsible for another
+        # shift, even if this machine has unrelated saved classes.
+        self._release_if_ineligible(status)
+        now = datetime.fromtimestamp(self._clock(), ZoneInfo(schedule['timezone']))
+        if self._take_over(status, now): return
+        minute = now.strftime('%Y-%m-%dT%H:%M%z')
+        if minute == self._minute: return
+        self._minute = minute  # No replay after sleep/offline, including DST.
+        shifts, keys, late = self._slots_due(schedule, now)
+        if shifts: self._start_scheduled(shifts, keys, late)
+
+    def _eligible_tick(self, status, schedule):
+        """False when the tick ends here: no executable agenda, no class to collect, a login retry
+        just started or a known blocker."""
         # A device with no executable agenda or a known source blocker must
         # not monopolise the school lease. Eligible leaders still heartbeat
         # every 30 s so that the admin sees connected/standby computers.
@@ -783,27 +888,36 @@ class FrequencyRuntime:
         ):
             self._pending_slots = set()  # An emptied agenda cancels delayed slots.
             self._release_if_ineligible(status)
-            return
+            return False
         if not status['classes']:
             self._error(FrequencyError('CENTER_CLASSES_REQUIRED'))
             self._release_if_ineligible(status)
-            return
+            return False
         if not self._has_saved_selection():
             self._error(FrequencyError('NO_SELECTED_CLASSES'))
             self._release_if_ineligible(status)
-            return
+            return False
         if self._code == 'NO_SELECTED_CLASSES':
             self.source_ready()
+        if self._start_login_retry(): return False
+        return not self._blocked_tick(status)
+
+    def _start_login_retry(self):
+        """Reads again, at once, the shifts of a run that met an expired Smecel session. True when
+        the tick is spent."""
         retry, self._login_retry = self._login_retry, None
-        if retry is not None and not self._source_blocked:
-            # The previous run met an expired Smecel session and a login is saved: read again now.
-            if not self._operation.acquire(blocking=False): return
-            self._history.record('login-retry')
-            def run_retry():
-                try: self.collect(retry['shifts'], _claimed=True, _retry=True)
-                finally: self._operation.release()
-            threading.Thread(target=run_retry, daemon=True, name='collector-capture').start()
-            return
+        if retry is None or self._source_blocked: return False
+        # The previous run met an expired Smecel session and a login is saved: read again now.
+        if not self._operation.acquire(blocking=False): return True
+        self._history.record('login-retry')
+        def run_retry():
+            try: self.collect(retry['shifts'], _claimed=True, _retry=True)
+            finally: self._operation.release()
+        threading.Thread(target=run_retry, daemon=True, name='collector-capture').start()
+        return True
+
+    def _blocked_tick(self, status):
+        """True when a known blocker keeps this computer from collecting (its concession given back)."""
         # An expired session with a saved login is not a blocker: the next slot signs in again.
         blockers = {'SOURCE_LOGIN_FAILED', 'NO_SELECTED_CLASSES',
                     'CENTER_CLASSES_REQUIRED', 'SOURCE_CLASS_UNAVAILABLE',
@@ -816,68 +930,71 @@ class FrequencyRuntime:
                 self._note_busy_slot()
                 self._login_missed |= self._pending_slots - before
             self._release_if_ineligible(status)
-            return
-        # A school-wide lease is reserved only by collect(), after verifying
-        # real Smecel selections intersect the currently scheduled shifts.
-        # Keeping one while idle would starve a PC responsible for another
-        # shift, even if this machine has unrelated saved classes.
-        self._release_if_ineligible(status)
-        now = datetime.fromtimestamp(self._clock(), ZoneInfo(schedule['timezone']))
-        if self._take_over(status, now): return
-        minute = now.strftime('%Y-%m-%dT%H:%M%z')
-        if minute == self._minute: return
-        self._minute = minute  # No replay after sleep/offline, including DST.
+            return True
+        return False
+
+    def _slots_due(self, schedule, now):
+        """(shifts, keys, late) of this minute: its own agenda times plus the delayed slots that
+        still exist in the agenda."""
         civil_day, wall_time = now.date().isoformat(), now.strftime('%H:%M')
         oldest = (now.date() - timedelta(days=7)).isoformat()
         self._fired = {key for key in self._fired if key[0] >= oldest}
         shifts = {r['shift'] for r in schedule['rules'] if r['enabled'] and r['weekday'] == (now.weekday() + 1) % 7
                   and wall_time in [*r['times'], r['recheck']] and (civil_day, r['shift'], wall_time) not in self._fired}
         keys = {(civil_day, shift, wall_time) for shift in shifts}
+        late = self._late_slots(schedule, now, civil_day)
+        if late:
+            shifts |= {k[1] for k in late}; keys |= late
+            kind = 'login-catch-up' if late & self._login_missed else 'late-start'
+            self._history.record(kind, label=', '.join(sorted({k[2] for k in late})))
+        # Kept only while still waiting: a slot requeued by _start_scheduled stays a login catch-up
+        # next minute (self._pending_slots was just emptied, so intersecting with it lost that label).
+        self._login_missed &= late
+        return shifts, keys, late
+
+    def _late_slots(self, schedule, now, civil_day):
+        """The delayed slots that run now; the ones the agenda no longer has are cancelled."""
         # Slots that came while a long collection was still running run once,
         # coalesced, right after it ends (never in parallel, never after sleep).
         # Each delayed slot must still exist in the agenda as it is now: an
         # edited, removed or disabled time is cancelled, not run.
         today = (now.weekday() + 1) % 7
         live = {(r['shift'], t) for r in schedule['rules'] if r['enabled'] and r['weekday'] == today
-                for t in [*r['times'], *([r['recheck']] if r['recheck'] else [])]}
+                for t in _rule_times(r)}
         pending = {k for k in self._pending_slots if k not in self._fired}
         late = {k for k in pending if k[0] == civil_day and (k[1], k[2]) in live}
         cancelled = pending - late
         self._pending_slots = set()
         if cancelled:
             self._history.record('late-cancelled', label=', '.join(sorted({k[2] for k in cancelled})))
-        if late:
-            shifts |= {k[1] for k in late}; keys |= late
-            kind = 'login-catch-up' if late & self._login_missed else 'late-start'
-            self._history.record(kind, label=', '.join(sorted({k[2] for k in late})))
-        # Kept only while still waiting: a slot requeued below stays a login catch-up next minute
-        # (self._pending_slots was just emptied, so intersecting with it lost that label).
-        self._login_missed &= late
-        if shifts:
-            # lease-fenced and revision-conflict are NOT blockers: a fenced batch
-            # waits for a confirmed re-read and the next status carries the new
-            # class revision, so the next slot heals them without anyone.
-            if self._source_blocked or self._code in {'source-invalid',
-                   'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'SOURCE_CLASS_UNAVAILABLE',
-                   'SOURCE_CLASS_AMBIGUOUS', 'identity-review'}: return
-            if not self._operation.acquire(blocking=False):
-                self._pending_slots |= late
-                self._minute = None  # A concurrent command may finish within this minute.
-                return
-            try:
-                self._fired.update(keys)
-                self._login_missed -= keys
-                # The scheduler owns this lock until the worker finishes. This
-                # also releases it for injected test workers and early errors.
-                def run_scheduled():
-                    try: self.collect(shifts, _claimed=True)
-                    finally: self._operation.release()
-                threading.Thread(target=run_scheduled, daemon=True, name='collector-capture').start()
-            except Exception:
-                self._fired.difference_update(keys)
-                self._minute = None
-                self._operation.release()
-                raise
+        return late
+
+    def _start_scheduled(self, shifts, keys, late):
+        """Starts the run of this minute's slots in its own thread, unless a blocker stands."""
+        # lease-fenced and revision-conflict are NOT blockers: a fenced batch
+        # waits for a confirmed re-read and the next status carries the new
+        # class revision, so the next slot heals them without anyone.
+        if self._source_blocked or self._code in {'source-invalid',
+               'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'SOURCE_CLASS_UNAVAILABLE',
+               'SOURCE_CLASS_AMBIGUOUS', 'identity-review'}: return
+        if not self._operation.acquire(blocking=False):
+            self._pending_slots |= late
+            self._minute = None  # A concurrent command may finish within this minute.
+            return
+        try:
+            self._fired.update(keys)
+            self._login_missed -= keys
+            # The scheduler owns this lock until the worker finishes. This
+            # also releases it for injected test workers and early errors.
+            def run_scheduled():
+                try: self.collect(shifts, _claimed=True)
+                finally: self._operation.release()
+            threading.Thread(target=run_scheduled, daemon=True, name='collector-capture').start()
+        except Exception:
+            self._fired.difference_update(keys)
+            self._minute = None
+            self._operation.release()
+            raise
 
     def _take_over(self, status, now):
         """The computer that had this slot stopped (owner request 29/10/2026): no live concession
@@ -966,55 +1083,68 @@ class FrequencyRuntime:
             with self._lock:
                 epoch = self._epoch
                 if not self._active or self._paused or self._report_paused: raise FrequencyError('CANCELLED')
-            status = self._fresh()
-            if status['settings']['paused']: raise FrequencyError('paused')
-            if self._source_blocked: raise SessionError('SOURCE_LOGIN_REQUIRED')
-            # Every computer of the school starts the report at the same times; the concession says
-            # which one reads it. Taken before the Smecel (10/11/2026: the other computer read the
-            # whole report and threw it away, and its history showed a run "interrupted").
-            self._hold_lease(epoch)
-            self._history.record('report-started')
-            read_started = time.monotonic()
-            catalog = self._access.run(lambda: self._source.operational_catalog(self._storage))
-            year = catalog['catalog']['scope']['year']
-            with self._lock: self._report['preparing'] = False
-            def read():
-                self._check(epoch, lease=False)
-                return self._source.operational_student_report(year)
-            rows = self._verified(read)['rows']
-            send_started = time.monotonic()
-            reply = self._send_report(rows, year, epoch, status)
-            self._close_source()
-            outcome = reply.get('outcome')
-            code = {'review': 'REPORT_REVIEW', 'preparing': 'REPORT_PREPARING',
-                    'awaiting_relation': 'REPORT_AWAITING_RELATION'}.get(outcome)
-            counted = lambda key: reply[key] if type(reply.get(key)) is int and reply[key] >= 0 else 0
-            self._history.record('report-finished', sent=len(rows), unresolved=counted('pending'),
-                                 conflicts=counted('differences') + counted('invalid'), code=code,
-                                 unchanged=reply.get('changed') is False,
-                                 read_ms=round((send_started - read_started) * 1000),
-                                 send_ms=round((time.monotonic() - send_started) * 1000))
-            # The window shows the Ecossistema's view of the report at once.
-            try: self._fresh()
-            except Exception: pass
+            self._read_and_send_report(epoch)
         except Exception as error:
             failed = True
-            code = self._code_of(error)
-            with self._lock: self._report['code'] = code
-            # A refused Smecel password blocks the frequency too: one place shows it.
-            if code == 'SOURCE_LOGIN_FAILED': self._error(SessionError('SOURCE_LOGIN_FAILED'))
-            if code not in QUIET_CODES: self._history.record('report-failed', code=code, reason=failure_reason(error))
-            try:
-                self._check(epoch, lease=False)
-                self._source.preserve_and_close(self._storage)
-            except Exception:
-                try: self._source.close()
-                except Exception: pass
+            self._report_failed(error, epoch)
         finally:
             with self._lock: self._report.update(running=False, preparing=False)
             if not _claimed: self._operation.release()
             self._on_finished(failed)
         return self.public_status()
+
+    def _read_and_send_report(self, epoch):
+        """The report run itself, once the report is allowed to start (see collect_report)."""
+        status = self._fresh()
+        if status['settings']['paused']: raise FrequencyError('paused')
+        if self._source_blocked: raise SessionError('SOURCE_LOGIN_REQUIRED')
+        # Every computer of the school starts the report at the same times; the concession says
+        # which one reads it. Taken before the Smecel (10/11/2026: the other computer read the
+        # whole report and threw it away, and its history showed a run "interrupted").
+        self._hold_lease(epoch)
+        self._history.record('report-started')
+        read_started = time.monotonic()
+        catalog = self._access.run(lambda: self._source.operational_catalog(self._storage))
+        year = catalog['catalog']['scope']['year']
+        with self._lock: self._report['preparing'] = False
+        def read():
+            self._check(epoch, lease=False)
+            return self._source.operational_student_report(year)
+        rows = self._verified(read)['rows']
+        send_started = time.monotonic()
+        reply = self._send_report(rows, year, epoch, status)
+        self._close_source()
+        outcome = reply.get('outcome')
+        code = {'review': 'REPORT_REVIEW', 'preparing': 'REPORT_PREPARING',
+                'awaiting_relation': 'REPORT_AWAITING_RELATION'}.get(outcome)
+        counted = lambda key: reply[key] if type(reply.get(key)) is int and reply[key] >= 0 else 0
+        self._history.record('report-finished', sent=len(rows), unresolved=counted('pending'),
+                             conflicts=counted('differences') + counted('invalid'), code=code,
+                             unchanged=reply.get('changed') is False,
+                             read_ms=round((send_started - read_started) * 1000),
+                             send_ms=round((time.monotonic() - send_started) * 1000))
+        # The window shows the Ecossistema's view of the report at once.
+        try: self._fresh()
+        except Exception: pass
+
+    def _report_failed(self, error, epoch):
+        """A failed report: its code shown and logged, the Smecel session kept or its browser closed."""
+        code = self._code_of(error)
+        with self._lock: self._report['code'] = code
+        # A refused Smecel password blocks the frequency too: one place shows it.
+        if code == 'SOURCE_LOGIN_FAILED': self._error(SessionError('SOURCE_LOGIN_FAILED'))
+        if code not in QUIET_CODES: self._history.record('report-failed', code=code, reason=failure_reason(error))
+        self._preserve_or_close(epoch)
+
+    def _preserve_or_close(self, epoch):
+        """After a failed run: the Smecel session saved for the next one, unless the run was stopped
+        meanwhile (or saving fails), when its browser is only closed."""
+        try:
+            self._check(epoch, lease=False)
+            self._source.preserve_and_close(self._storage)
+        except Exception:
+            try: self._source.close()
+            except Exception: pass
 
     def _close_source(self):
         """The Smecel session saved and its browser closed, after a run whose data already went.
@@ -1042,21 +1172,28 @@ class FrequencyRuntime:
         for attempt in range(3):
             self._check(epoch)
             if attempt:
-                receipt = self._request({'operation': 'receipt', 'academicYear': payload['academicYear'],
-                                         'requestId': payload['requestId']})
-                if (receipt.get('state') != 'ready' or receipt.get('operation') != 'receipt'
-                        or receipt.get('requestId') != payload['requestId']): raise FrequencyError('unavailable')
-                if receipt.get('result') is not None: return self._committed(receipt['result'], payload)
-                if self._stop.wait(2 ** attempt): raise FrequencyError('CANCELLED')
+                earlier = self._earlier_report_reply(payload, attempt)
+                if earlier is not None: return earlier
             try: return self._committed(self._request(payload), payload)
-            except (AccessDenied, FrequencyError) as error:
+            except AccessDenied as error:  # FrequencyError is an AccessDenied too.
                 if error.code not in {'unavailable', 'ACCESS_UNAVAILABLE'} or attempt == 2: raise
+
+    def _earlier_report_reply(self, payload, attempt):
+        """Before attempt `attempt` (1 or 2) of a report request: the reply the Ecossistema kept for an
+        earlier attempt, else None once the wait before the next one is over."""
+        receipt = self._request({'operation': 'receipt', 'academicYear': payload['academicYear'],
+                                 'requestId': payload['requestId']})
+        if (receipt.get('state') != 'ready' or receipt.get('operation') != 'receipt'
+                or receipt.get('requestId') != payload['requestId']): raise FrequencyError('unavailable')
+        if receipt.get('result') is not None: return self._committed(receipt['result'], payload)
+        if self._stop.wait(2 ** attempt): raise FrequencyError('CANCELLED')
+        return None
 
     def _send_report(self, rows, year, epoch, status):
         digest = report_hash(rows)
         observed = datetime.fromtimestamp(self._clock(), timezone.utc).isoformat()
-        version = 'sha256:' + hashlib.sha256(canonical_frequency({'academicYear': year, 'observedAt': observed,
-                                                                  'contentHash': digest})).hexdigest()
+        version = SHA256_PREFIX + hashlib.sha256(canonical_frequency({'academicYear': year, 'observedAt': observed,
+                                                                      'contentHash': digest})).hexdigest()
         today = datetime.fromtimestamp(self._clock(), ZoneInfo(school_zone(status['settings'], report=True))).date().isoformat()
         local = self._load_copy('student-report')
         if isinstance(local, dict) and local.get('contentHash') == digest and local.get('sentOn') == today:
@@ -1129,31 +1266,7 @@ class FrequencyRuntime:
             with self._lock:
                 epoch = self._epoch
                 if not self._active or self._paused: raise FrequencyError('CANCELLED')
-            status = self._patiently(self._fresh, epoch)
-            self._reconcile_receipts(epoch)
-            # Ineligible devices do not take the school-wide lease from a
-            # healthy standby collector just to discover a known blocker.
-            if not status['classes']: raise FrequencyError('CENTER_CLASSES_REQUIRED')
-            if not self._has_saved_selection(): raise FrequencyError('NO_SELECTED_CLASSES')
-            if self._source_blocked: raise SessionError('SOURCE_LOGIN_REQUIRED')
-            # Discover first. A saved ID without a class of the requested
-            # shift must never acquire the school lease from an eligible PC.
-            catalog = self._access.run(lambda: self._source.operational_catalog(self._storage))
-            self._check(epoch, lease=False)  # No lease is owned until eligibility is confirmed.
-            selected = set(catalog['selected_class_ids'])
-            sources = [c for c in catalog['catalog']['classes'] if c['class_id'] in selected]
-            if catalog['unavailable_class_ids']: raise FrequencyError('SOURCE_CLASS_UNAVAILABLE')
-            if not sources: raise FrequencyError('NO_SELECTED_CLASSES')
-            pairs, unmatched = self._pair_classes(sources, status['classes'], shifts)
-            if not pairs:
-                # Zero coverage cannot be a successful scheduled window and
-                # must not consume another computer's school leadership. It is
-                # not a blocker either: the next slot (other shift) still runs.
-                if unmatched:
-                    error = FrequencyError('CLASS_RECONCILIATION_REQUIRED')
-                    error.label = ', '.join(unmatched)
-                    raise error
-                raise FrequencyError('NO_CLASSES_IN_SHIFT')
+            status, catalog, pairs, unmatched = self._prepare_run(epoch, shifts)
             self._patiently(lambda: self._acquire(status), epoch)
             self._check(epoch)
             self._drain(epoch)
@@ -1165,174 +1278,19 @@ class FrequencyRuntime:
                 self._progress = {'completed': 0, 'total': len(pairs) + 1 + schedule_due, 'classLabel': None}
             self._history.record('collection-started', sent=len(pairs))
             started = True
-            def renew():
-                while not heartbeat_stop.wait(30):
-                    with self._lock:
-                        lease = self._lease
-                        if lease is None or lease['deadline'] <= self._clock(): continue
-                        fencing = lease['fencingToken']
-                    try: self._heartbeat(epoch)
-                    except Exception as error:
-                        # A grant that lapsed during a slow capture, or that the
-                        # capture loop already replaced, is renewed before the next
-                        # send. Only a fence on the current grant cancels the work.
-                        with self._lock:
-                            lapsed = (self._lease is None or self._lease['fencingToken'] != fencing
-                                      or self._lease['deadline'] <= self._clock())
-                        if getattr(error, 'code', None) == 'lease-fenced' and lapsed: continue
-                        # Heartbeat only reports device state and does not extend
-                        # a lease. A transient outage cannot cancel the source
-                        # capture; every transmission still rechecks authority.
-                        if getattr(error, 'code', None) in {'unavailable', 'ACCESS_UNAVAILABLE'}:
-                            continue
-                        self._error(error)
-                        self.cancel(purge=False, school_pause=getattr(error, 'code', None) == 'paused')
-                        return
-            heartbeat = threading.Thread(target=renew, name='collector-heartbeat', daemon=True)
+            heartbeat = threading.Thread(target=self._renew, args=(epoch, heartbeat_stop), name='collector-heartbeat',
+                                         daemon=True)
             heartbeat.start()
-            # Classes whose diary could not be read (owner request 28/10/2026): one slow diary
-            # never holds back the others; they go on and it is read again at the next time.
-            # A diary the Smecel was slow to serve (it waited 30 s) is read once more at the end of
-            # the run (owner request 10/11/2026: one timeout a run, a different class each time); only
-            # a second failure reaches the history.
-            failed, last_failed, previous = [], False, None
-            queue, retried = list(pairs), {}
-            while queue:
-                source, central = queue.pop(0)
-                self._check(epoch, lease=False)
-                def read_class(source=source, central=central):
-                    fresh = self._patiently(self._fresh, epoch)
-                    if fresh['settings']['paused']: raise FrequencyError('paused')
-                    # Every class starts with a new database concession, fencing and
-                    # requestId. Heartbeat only reports status; it does not renew.
-                    self._patiently(lambda: self._acquire(fresh, force=True), epoch)
-                    self._check(epoch)
-                    current = next((c for c in fresh['classes'] if c['classId'] == central['classId']
-                                    and class_key(c['sourceClassLabel']) == class_key(source['name'])), None)
-                    if current is None: raise FrequencyError('source-invalid')
-                    with self._lock:
-                        self._class = current['classId']
-                        self._progress['classLabel'] = source['name']
-                    try:
-                        preview = self._source.operational_capture(source['class_id'])
-                    except SessionError as error:
-                        # The list was just validated: a failed diary is a read
-                        # problem (shown as such), not a reason to ask for login.
-                        raise SessionError('SOURCE_READ_FAILED', failure_reason(error)) from None
-                    self._check(epoch, lease=False)
-                    after_capture = self._patiently(self._fresh, epoch)
-                    if after_capture['settings']['paused']: raise FrequencyError('paused')
-                    if self._lease is None or self._lease['deadline'] <= self._clock():
-                        self._patiently(lambda: self._acquire(after_capture, force=True), epoch)
-                        self._check(epoch)
-                    return current, preview, after_capture
-                # Status, concession, source read and the post-read status share
-                # one verified bracket; the transmission below opens its own.
-                read_started = time.monotonic()
-                try:
-                    current, preview, after_capture = self._verified(read_class)
-                except SessionError as error:
-                    if str(error) != 'SOURCE_READ_FAILED': raise
-                    self._check(epoch, lease=False)  # A pause or a stop closed the browser: no failed diary.
-                    reason = failure_reason(error)
-                    read_ms = round((time.monotonic() - read_started) * 1000)
-                    second = source['class_id'] in retried
-                    if reason in RETRIED_REASONS and not second:
-                        retried[source['class_id']] = (reason, read_ms)
-                        queue.append((source, central))
-                    else:
-                        failed.append(source['name'])
-                        self._history.record('class-failed', code='SOURCE_READ_FAILED', label=source['name'], reason=reason,
-                                             read_ms=read_ms)
-                    # Two diaries in a row: the Smecel itself is down, and the run stops as before.
-                    # The second reads at the end come one after another by design and never count.
-                    if last_failed and not second:
-                        for waiting, _ in queue:
-                            if waiting['class_id'] in retried:
-                                first_reason, first_ms = retried[waiting['class_id']]
-                                self._history.record('class-failed', code='SOURCE_READ_FAILED', label=waiting['name'],
-                                                     reason=first_reason, read_ms=first_ms)
-                        stop = SessionError('SOURCE_READ_FAILED', 'two-in-a-row')
-                        stop.label = ', '.join([previous, source['name']])
-                        raise stop from None
-                    if not second: last_failed, previous = True, source['name']
-                    # A failed diary drops the session's class list (05/11/2026: so the next class
-                    # always failed in 2 s and every run stopped). The list is read again, as at the
-                    # start of the run; when even that fails, the Smecel is down and the run stops.
-                    try:
-                        self._access.run(lambda: self._source.operational_catalog(self._storage))
-                    except Exception as reload_error:
-                        if type(reload_error) is AccessDenied: raise
-                        stop = SessionError('SOURCE_READ_FAILED', 'list-reload-failed')
-                        stop.label = source['name']
-                        raise stop from None
-                    continue
-                last_failed = False
-                send_started = time.monotonic()
-                zone = school_zone(after_capture['settings'])
-                payload = collection_payload(preview, source, current, self._lease['fencingToken'], str(uuid.uuid4()), zone)
-                self._note_unknown_marks(preview, source['name'])
-                del preview
-                unchanged = self._deliver(payload, epoch, zone)
-                self._supersede(source['class_id'])
-                with self._lock:
-                    self._progress['completed'] += 1
-                    receipt = dict(self._last_receipt or {})
-                self._history.record('class-sent', label=source['name'], sent=receipt.get('resolvedRecords'),
-                                     unresolved=receipt.get('unresolvedRecords'), conflicts=receipt.get('conflicts'),
-                                     read_ms=round((send_started - read_started) * 1000),
-                                     send_ms=round((time.monotonic() - send_started) * 1000), unchanged=unchanged)
+            failed = self._collect_classes(epoch, pairs)
             self._check(epoch)
             if schedule_due:
                 self._collect_schedule(epoch, catalog, status, school_zone(status['settings']))
             self._collect_incidents(epoch, catalog, status)
             self._close_source()
-            with self._lock:
-                self._state, self._class = 'ready', None
-                self._progress['classLabel'] = None
-            # The outcome is decided before the closing fact, so the history shows
-            # a run with a pending alert as such, never as a clean success.
-            closing = ('CLASS_RECONCILIATION_REQUIRED' if unmatched else
-                       # "Todas" promises the whole school: a filtered or partial
-                       # Smecel list must not look complete.
-                       'SOURCE_LIST_FILTERED' if catalog.get('all_classes') and catalog['catalog'].get('filtered') else
-                       # Each unread diary already has its own line in the history.
-                       'SOURCE_READ_FAILED' if failed else None)
-            self._history.record('collection-finished', sent=len(pairs), code=closing)
-            if closing == 'SOURCE_READ_FAILED':
-                with self._lock: self._state, self._code = 'error', closing
-            elif closing:
-                self._error(FrequencyError(closing), label=', '.join(unmatched) if unmatched else None)
+            self._end_run(catalog, pairs, unmatched, failed)
             return self.public_status()
         except Exception as error:
-            self._error(error, label=getattr(error, 'label', None))
-            code = getattr(error, 'code', None)
-            if not _retry and self._code == 'SOURCE_LOGIN_REQUIRED' and not self._source_blocked:
-                with self._lock: self._login_retry = {'shifts': shifts}
-            if code == 'lease-busy' and shifts is not None and self._last_schedule:
-                # A class collected within the other computer's concession counts as this slot's.
-                now = self._clock()
-                day = datetime.fromtimestamp(now, ZoneInfo(self._last_schedule['timezone'])).date()
-                with self._lock: self._standby = {'shifts': set(shifts), 'since': now - LEASE_SECONDS, 'day': day}
-            if started and code in QUIET_CODES:
-                # A run stopped by a pause, a school pause or another PC's lease
-                # still gets a closing fact (other codes are recorded as failures),
-                # so the history never shows it running forever.
-                self._history.record('collection-stopped', code=code)
-            if getattr(error, 'code', None) in {
-                'NO_SELECTED_CLASSES', 'NO_CLASSES_IN_SHIFT', 'CLASS_RECONCILIATION_REQUIRED',
-                'SOURCE_CLASS_UNAVAILABLE', 'SOURCE_CLASS_AMBIGUOUS',
-                'CENTER_CLASSES_REQUIRED', 'SOURCE_LOGIN_REQUIRED', 'SOURCE_LOGIN_FAILED',
-                'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'PENDING_BATCHES', 'source-invalid',
-                'identity-review', 'revision-conflict',
-            } or isinstance(error, SessionError):
-                self._release_if_ineligible()
-            try:
-                self._check(epoch, lease=False)
-                self._source.preserve_and_close(self._storage)
-            except Exception:
-                try: self._source.close()
-                except Exception: pass
+            self._run_failed(error, epoch, shifts, _retry, started)
             return self.public_status()
         finally:
             with self._lock: self._preparing = False
@@ -1340,6 +1298,217 @@ class FrequencyRuntime:
             if heartbeat: heartbeat.join(timeout=1)
             if not _claimed: self._operation.release()
             self._on_finished(self.public_status()['state'] == 'error')
+
+    def _prepare_run(self, epoch, shifts):
+        """(status, catalog, pairs, unmatched) of a run, known before any concession is taken."""
+        status = self._patiently(self._fresh, epoch)
+        self._reconcile_receipts(epoch)
+        # Ineligible devices do not take the school-wide lease from a
+        # healthy standby collector just to discover a known blocker.
+        if not status['classes']: raise FrequencyError('CENTER_CLASSES_REQUIRED')
+        if not self._has_saved_selection(): raise FrequencyError('NO_SELECTED_CLASSES')
+        if self._source_blocked: raise SessionError('SOURCE_LOGIN_REQUIRED')
+        # Discover first. A saved ID without a class of the requested
+        # shift must never acquire the school lease from an eligible PC.
+        catalog = self._access.run(lambda: self._source.operational_catalog(self._storage))
+        self._check(epoch, lease=False)  # No lease is owned until eligibility is confirmed.
+        selected = set(catalog['selected_class_ids'])
+        sources = [c for c in catalog['catalog']['classes'] if c['class_id'] in selected]
+        if catalog['unavailable_class_ids']: raise FrequencyError('SOURCE_CLASS_UNAVAILABLE')
+        if not sources: raise FrequencyError('NO_SELECTED_CLASSES')
+        pairs, unmatched = self._pair_classes(sources, status['classes'], shifts)
+        if not pairs:
+            # Zero coverage cannot be a successful scheduled window and
+            # must not consume another computer's school leadership. It is
+            # not a blocker either: the next slot (other shift) still runs.
+            if unmatched:
+                error = FrequencyError('CLASS_RECONCILIATION_REQUIRED')
+                error.label = ', '.join(unmatched)
+                raise error
+            raise FrequencyError('NO_CLASSES_IN_SHIFT')
+        return status, catalog, pairs, unmatched
+
+    def _renew(self, epoch, stop):
+        """The heartbeat thread of a run: reports this computer's state every 30 s until `stop`."""
+        while not stop.wait(30):
+            with self._lock:
+                lease = self._lease
+                if lease is None or lease['deadline'] <= self._clock(): continue
+                fencing = lease['fencingToken']
+            try: self._heartbeat(epoch)
+            except Exception as error:
+                # A grant that lapsed during a slow capture, or that the
+                # capture loop already replaced, is renewed before the next
+                # send. Only a fence on the current grant cancels the work.
+                with self._lock:
+                    lapsed = (self._lease is None or self._lease['fencingToken'] != fencing
+                              or self._lease['deadline'] <= self._clock())
+                if getattr(error, 'code', None) == 'lease-fenced' and lapsed: continue
+                # Heartbeat only reports device state and does not extend
+                # a lease. A transient outage cannot cancel the source
+                # capture; every transmission still rechecks authority.
+                if getattr(error, 'code', None) in {'unavailable', 'ACCESS_UNAVAILABLE'}:
+                    continue
+                self._error(error)
+                self.cancel(purge=False, school_pause=getattr(error, 'code', None) == 'paused')
+                return
+
+    def _collect_classes(self, epoch, pairs):
+        """Reads and sends each class of the run; returns the names of those whose diary could not be read."""
+        # Classes whose diary could not be read (owner request 28/10/2026): one slow diary
+        # never holds back the others; they go on and it is read again at the next time.
+        # A diary the Smecel was slow to serve (it waited 30 s) is read once more at the end of
+        # the run (owner request 10/11/2026: one timeout a run, a different class each time); only
+        # a second failure reaches the history.
+        reads = _ClassReads(pairs)
+        while reads.queue:
+            source, central = reads.queue.pop(0)
+            self._check(epoch, lease=False)
+            # Status, concession, source read and the post-read status share
+            # one verified bracket; the transmission below opens its own.
+            read_started = time.monotonic()
+            try:
+                current, preview, after_capture = self._verified(functools.partial(self._read_class, epoch, source, central))
+            except SessionError as error:
+                if str(error) != 'SOURCE_READ_FAILED': raise
+                self._read_failed(error, epoch, reads, source, central, read_started)
+                continue
+            reads.last_failed = False
+            send_started = time.monotonic()
+            zone = school_zone(after_capture['settings'])
+            payload = collection_payload(preview, source, current, self._lease['fencingToken'], str(uuid.uuid4()), zone)
+            self._note_unknown_marks(preview, source['name'])
+            del preview
+            unchanged = self._deliver(payload, epoch, zone)
+            self._supersede(source['class_id'])
+            with self._lock:
+                self._progress['completed'] += 1
+                receipt = dict(self._last_receipt or {})
+            self._history.record('class-sent', label=source['name'], sent=receipt.get('resolvedRecords'),
+                                 unresolved=receipt.get('unresolvedRecords'), conflicts=receipt.get('conflicts'),
+                                 read_ms=round((send_started - read_started) * 1000),
+                                 send_ms=round((time.monotonic() - send_started) * 1000), unchanged=unchanged)
+        return reads.failed
+
+    def _read_class(self, epoch, source, central):
+        """One class's status, concession, diary and post-read status: (current, preview, after_capture)."""
+        fresh = self._patiently(self._fresh, epoch)
+        if fresh['settings']['paused']: raise FrequencyError('paused')
+        # Every class starts with a new database concession, fencing and
+        # requestId. Heartbeat only reports status; it does not renew.
+        self._patiently(lambda: self._acquire(fresh, force=True), epoch)
+        self._check(epoch)
+        current = next((c for c in fresh['classes'] if c['classId'] == central['classId']
+                        and class_key(c['sourceClassLabel']) == class_key(source['name'])), None)
+        if current is None: raise FrequencyError('source-invalid')
+        with self._lock:
+            self._class = current['classId']
+            self._progress['classLabel'] = source['name']
+        try:
+            preview = self._source.operational_capture(source['class_id'])
+        except SessionError as error:
+            # The list was just validated: a failed diary is a read
+            # problem (shown as such), not a reason to ask for login.
+            raise SessionError('SOURCE_READ_FAILED', failure_reason(error)) from None
+        self._check(epoch, lease=False)
+        after_capture = self._patiently(self._fresh, epoch)
+        if after_capture['settings']['paused']: raise FrequencyError('paused')
+        if self._lease is None or self._lease['deadline'] <= self._clock():
+            self._patiently(lambda: self._acquire(after_capture, force=True), epoch)
+            self._check(epoch)
+        return current, preview, after_capture
+
+    def _read_failed(self, error, epoch, reads, source, central, read_started):
+        """A diary that could not be read: read again at the end of the run when the Smecel was slow,
+        else logged as failed. Two in a row, or a class list that cannot be read again, stop the run."""
+        self._check(epoch, lease=False)  # A pause or a stop closed the browser: no failed diary.
+        reason = failure_reason(error)
+        read_ms = round((time.monotonic() - read_started) * 1000)
+        second = source['class_id'] in reads.retried
+        if reason in RETRIED_REASONS and not second:
+            reads.retried[source['class_id']] = (reason, read_ms)
+            reads.queue.append((source, central))
+        else:
+            reads.failed.append(source['name'])
+            self._history.record('class-failed', code='SOURCE_READ_FAILED', label=source['name'], reason=reason,
+                                 read_ms=read_ms)
+        # Two diaries in a row: the Smecel itself is down, and the run stops as before.
+        # The second reads at the end come one after another by design and never count.
+        if reads.last_failed and not second: self._two_in_a_row(reads, source)
+        if not second: reads.last_failed, reads.previous = True, source['name']
+        # A failed diary drops the session's class list (05/11/2026: so the next class
+        # always failed in 2 s and every run stopped). The list is read again, as at the
+        # start of the run; when even that fails, the Smecel is down and the run stops.
+        try:
+            self._access.run(lambda: self._source.operational_catalog(self._storage))
+        except Exception as reload_error:
+            if type(reload_error) is AccessDenied: raise
+            stop = SessionError('SOURCE_READ_FAILED', 'list-reload-failed')
+            stop.label = source['name']
+            raise stop from None
+
+    def _two_in_a_row(self, reads, source):
+        """Stops the run: a second diary in a row could not be read. The classes still waiting for
+        their second read get their first failure logged before."""
+        for waiting, _ in reads.queue:
+            if waiting['class_id'] in reads.retried:
+                first_reason, first_ms = reads.retried[waiting['class_id']]
+                self._history.record('class-failed', code='SOURCE_READ_FAILED', label=waiting['name'],
+                                     reason=first_reason, read_ms=first_ms)
+        stop = SessionError('SOURCE_READ_FAILED', 'two-in-a-row')
+        stop.label = ', '.join([reads.previous, source['name']])
+        raise stop from None
+
+    def _end_run(self, catalog, pairs, unmatched, failed):
+        """A run that went through all its steps: its outcome shown and its closing fact logged."""
+        with self._lock:
+            self._state, self._class = 'ready', None
+            self._progress['classLabel'] = None
+        # The outcome is decided before the closing fact, so the history shows
+        # a run with a pending alert as such, never as a clean success.
+        closing = self._closing_code(catalog, unmatched, failed)
+        self._history.record('collection-finished', sent=len(pairs), code=closing)
+        if closing == 'SOURCE_READ_FAILED':
+            with self._lock: self._state, self._code = 'error', closing
+        elif closing:
+            self._error(FrequencyError(closing), label=', '.join(unmatched) if unmatched else None)
+
+    @staticmethod
+    def _closing_code(catalog, unmatched, failed):
+        """The alert a finished run leaves, or None for a clean success."""
+        if unmatched: return 'CLASS_RECONCILIATION_REQUIRED'
+        # "Todas" promises the whole school: a filtered or partial
+        # Smecel list must not look complete.
+        if catalog.get('all_classes') and catalog['catalog'].get('filtered'): return 'SOURCE_LIST_FILTERED'
+        # Each unread diary already has its own line in the history.
+        return 'SOURCE_READ_FAILED' if failed else None
+
+    def _run_failed(self, error, epoch, shifts, retry, started):
+        """A run that stopped: the failure shown and logged, a login retry or a standby noted, the
+        concession given back on a known blocker and the Smecel session kept or closed."""
+        self._error(error, label=getattr(error, 'label', None))
+        code = getattr(error, 'code', None)
+        if not retry and self._code == 'SOURCE_LOGIN_REQUIRED' and not self._source_blocked:
+            with self._lock: self._login_retry = {'shifts': shifts}
+        if code == 'lease-busy' and shifts is not None and self._last_schedule:
+            # A class collected within the other computer's concession counts as this slot's.
+            now = self._clock()
+            day = datetime.fromtimestamp(now, ZoneInfo(self._last_schedule['timezone'])).date()
+            with self._lock: self._standby = {'shifts': set(shifts), 'since': now - LEASE_SECONDS, 'day': day}
+        if started and code in QUIET_CODES:
+            # A run stopped by a pause, a school pause or another PC's lease
+            # still gets a closing fact (other codes are recorded as failures),
+            # so the history never shows it running forever.
+            self._history.record('collection-stopped', code=code)
+        if getattr(error, 'code', None) in {
+            'NO_SELECTED_CLASSES', 'NO_CLASSES_IN_SHIFT', 'CLASS_RECONCILIATION_REQUIRED',
+            'SOURCE_CLASS_UNAVAILABLE', 'SOURCE_CLASS_AMBIGUOUS',
+            'CENTER_CLASSES_REQUIRED', 'SOURCE_LOGIN_REQUIRED', 'SOURCE_LOGIN_FAILED',
+            'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'PENDING_BATCHES', 'source-invalid',
+            'identity-review', 'revision-conflict',
+        } or isinstance(error, SessionError):
+            self._release_if_ineligible()
+        self._preserve_or_close(epoch)
 
     @staticmethod
     def _pair_classes(sources, classes, shifts):
@@ -1363,7 +1532,7 @@ class FrequencyRuntime:
         (10/11/2026: one unanswered status in the middle of a run stopped the whole run)."""
         for attempt in range(3):
             try: return work()
-            except (AccessDenied, FrequencyError) as error:
+            except AccessDenied as error:  # FrequencyError is an AccessDenied too.
                 if getattr(error, 'code', None) not in TRANSIENT_CODES or attempt == 2: raise
             if self._stop.wait(2 ** (attempt + 1)): raise FrequencyError('CANCELLED')
             self._check(epoch, lease=False)
@@ -1456,7 +1625,7 @@ class FrequencyRuntime:
                                                           'grids': hashes})).hexdigest()
             self._hold_lease(epoch)
             payload = {'operation': 'schedule-collect', 'academicYear': 2026, 'requestId': str(uuid.uuid4()),
-                       'fencingToken': self._lease['fencingToken'], 'sourceVersion': 'sha256:' + version,
+                       'fencingToken': self._lease['fencingToken'], 'sourceVersion': SHA256_PREFIX + version,
                        'observedAt': observed, 'classes': items}
             reply = self._committed(self._request(payload), payload)
             changed = [c for c in reply.get('classes') or [] if isinstance(c, dict) and c.get('changed') is True]
@@ -1509,7 +1678,7 @@ class FrequencyRuntime:
                                                           'students': students})).hexdigest()
             self._hold_lease(epoch)
             payload = {'operation': 'incident-collect', 'academicYear': year, 'requestId': str(uuid.uuid4()),
-                       'fencingToken': self._lease['fencingToken'], 'sourceVersion': 'sha256:' + version,
+                       'fencingToken': self._lease['fencingToken'], 'sourceVersion': SHA256_PREFIX + version,
                        'observedAt': observed, 'complete': reading['complete'], 'students': students}
             reply = self._committed(self._request(payload), payload)
             self._history.record('incidents-sent', sent=reply.get('incidents'), unresolved=reply.get('unresolvedStudents'),
@@ -1546,28 +1715,43 @@ class FrequencyRuntime:
         for attempt in range(3):
             self._check(epoch)
             if attempt:
-                # The receipt is asked again at the next attempt when the Ecossistema did not
-                # answer it either (10/11/2026: one blip in the middle of a run stopped it).
-                try: result = self._receipt(payload)
-                except (AccessDenied, FrequencyError) as error:
-                    if getattr(error, 'code', None) not in TRANSIENT_CODES or attempt == 2: raise
-                    if self._stop.wait(2 ** attempt): raise FrequencyError('CANCELLED')
-                    continue
+                result, skip = self._earlier_receipt(payload, attempt)
+                if skip: continue
                 if result is not None: break
-                if self._stop.wait(2 ** attempt): raise FrequencyError('CANCELLED')
             self._check(epoch)
-            try:
-                result = self._committed(self._request(payload), payload)
-                break
-            except (AccessDenied, FrequencyError) as error:
-                if error.code not in {'unavailable', 'ACCESS_UNAVAILABLE'}: raise
-                if attempt == 2: raise
+            result = self._send_attempt(payload, attempt)
+            if result is not None: break
         self._check(epoch)
         if result is None: raise FrequencyError('unavailable')
         self._collection_receipt(result, payload)
         if queued: self._storage.acknowledge(payload['requestId'])
         with self._lock:
             self._last_receipt = {k: result[k] for k in ('receivedAt', 'resolvedRecords', 'unresolvedRecords', 'conflicts')}
+
+    def _earlier_receipt(self, payload, attempt):
+        """Before attempt `attempt` (1 or 2) of a send: (receipt, skip). The receipt is the one of an
+        earlier attempt, when the Ecossistema has it; `skip` says the Ecossistema did not answer
+        either, and the next attempt asks again without sending in this one."""
+        # The receipt is asked again at the next attempt when the Ecossistema did not
+        # answer it either (10/11/2026: one blip in the middle of a run stopped it).
+        try: result = self._receipt(payload)
+        except AccessDenied as error:  # FrequencyError is an AccessDenied too.
+            if getattr(error, 'code', None) not in TRANSIENT_CODES or attempt == 2: raise
+            if self._stop.wait(2 ** attempt): raise FrequencyError('CANCELLED')
+            return None, True
+        if result is not None: return result, False
+        if self._stop.wait(2 ** attempt): raise FrequencyError('CANCELLED')
+        return None, False
+
+    def _send_attempt(self, payload, attempt):
+        """One transmission of the payload: its committed reply, or None after a blip that the next
+        attempt may heal (the last attempt raises it)."""
+        try:
+            return self._committed(self._request(payload), payload)
+        except AccessDenied as error:  # FrequencyError is an AccessDenied too.
+            if error.code not in {'unavailable', 'ACCESS_UNAVAILABLE'}: raise
+            if attempt == 2: raise
+            return None
 
     def _drain(self, epoch):
         """Send what the current grant can still deliver. A batch from an older
@@ -1703,7 +1887,7 @@ class FrequencyRuntime:
         try:
             return not agenda_near(status['settings']['schedule'], status['settings'].get('reportSchedule'), now,
                                    UPDATE_LEAD_SECONDS, UPDATE_TAIL_SECONDS)
-        except (KeyError, TypeError, ValueError, ZoneInfoNotFoundError): return False
+        except (KeyError, TypeError, ValueError): return False  # ZoneInfoNotFoundError is a KeyError.
 
     def idle(self):
         """No collection or report in progress or starting: an update a person asked for may go."""

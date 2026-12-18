@@ -111,7 +111,8 @@ def window_profile(directory):
     return str(profile)
 
 
-def run_desktop(callback=None, settings_directory=None, *, access=None, background=False):
+def _desktop_entry():
+    """The compiled interface and pywebview, or the reason the window cannot open here."""
     if sys.platform != "win32":
         raise SystemExit("A janela desktop requer Windows. Use --preview-server para testar a prévia neste sistema.")
     entry = ROOT / "ui/dist/index.html"
@@ -121,6 +122,52 @@ def run_desktop(callback=None, settings_directory=None, *, access=None, backgrou
         import webview
     except ImportError:
         raise SystemExit("Instale a dependência de desenvolvimento desktop indicada no README.") from None
+    return entry, webview
+
+
+def _open_window(window, api, show_requests, updater, callback, background):
+    # pywebview starts func before creating the native form. Wait for its
+    # public shown event; otherwise tray setup races window.native=None.
+    if not window.events.shown.wait(20) or window.events.closed.is_set(): return
+    finish_native_form(window)
+    from .tray_winforms import WindowsFormsTray
+    tray = WindowsFormsTray(window, api._desktop_state)
+    try:
+        tray.start()
+        api._attach_tray(tray)
+    except Exception as error:
+        tray._startup_error_type = type(error).__name__
+        tray.stop()
+    window._coletor_tray = tray  # Python QA only; not exposed to JavaScript.
+    window.evaluate_js("window.dispatchEvent(new Event('coletortrayready'));true")
+    show_requests.listen(lambda: tray._invoke(tray._open) if api._tray is not None else window.restore())
+    if background:
+        # Opened with Windows: stay beside the clock; the fox opens the window.
+        if api._tray is None or "error" in tray.hide(): window.minimize()
+    api._start_resume()
+    updater.start()
+    if callback: callback(window)
+
+
+def _close_desktop(updater, api, show_requests, quit_requests, instance):
+    """After the updater, each step runs even when the one before it failed."""
+    updater.stop()
+    try:
+        api._collector.shutdown()
+    finally:
+        try:
+            api._access.shutdown()
+        finally:
+            try:
+                if api._tray is not None: api._tray.stop()
+            finally:
+                show_requests.close()
+                quit_requests.close()
+                instance.close()
+
+
+def run_desktop(callback=None, settings_directory=None, *, access=None, background=False):
+    entry, webview = _desktop_entry()
     import ctypes
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
     from .instance_lock import CollectorInstance, QuitRequests, ShowRequests, signal_running_instance
@@ -146,31 +193,8 @@ def run_desktop(callback=None, settings_directory=None, *, access=None, backgrou
     quit_requests.listen(lambda: quit_for_update(window, api, ready=ready))
     # Ephemeral browser profile. Only the separate validated settings JSON persists.
     def opened(window):
-        try: open_window(window)
+        try: _open_window(window, api, show_requests, updater, callback, background)
         finally: ready.set()
-
-    def open_window(window):
-        # pywebview starts func before creating the native form. Wait for its
-        # public shown event; otherwise tray setup races window.native=None.
-        if not window.events.shown.wait(20) or window.events.closed.is_set(): return
-        finish_native_form(window)
-        from .tray_winforms import WindowsFormsTray
-        tray = WindowsFormsTray(window, api._desktop_state)
-        try:
-            tray.start()
-            api._attach_tray(tray)
-        except Exception as error:
-            tray._startup_error_type = type(error).__name__
-            tray.stop()
-        window._coletor_tray = tray  # Python QA only; not exposed to JavaScript.
-        window.evaluate_js("window.dispatchEvent(new Event('coletortrayready'));true")
-        show_requests.listen(lambda: tray._invoke(tray._open) if api._tray is not None else window.restore())
-        if background:
-            # Opened with Windows: stay beside the clock; the fox opens the window.
-            if api._tray is None or "error" in tray.hide(): window.minimize()
-        api._start_resume()
-        updater.start()
-        if callback: callback(window)
 
     try:
         profile = window_profile(directory)
@@ -181,17 +205,5 @@ def run_desktop(callback=None, settings_directory=None, *, access=None, backgrou
         try:
             if profile: os.rmdir(os.path.dirname(profile))
         except OSError: pass
-        updater.stop()
-        try:
-            api._collector.shutdown()
-        finally:
-            try:
-                api._access.shutdown()
-            finally:
-                try:
-                    if api._tray is not None: api._tray.stop()
-                finally:
-                    show_requests.close()
-                    quit_requests.close()
-                    instance.close()
+        _close_desktop(updater, api, show_requests, quit_requests, instance)
 

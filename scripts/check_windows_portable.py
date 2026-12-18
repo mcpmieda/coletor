@@ -35,6 +35,7 @@ from typing import NoReturn
 from urllib.parse import urlparse
 
 SCHEMA = 1
+PYTHON_EXE = "python.exe"
 
 
 def synthetic_institutional_access(authorized=True, shared_fixture=None):
@@ -153,7 +154,7 @@ def probe_webview2(registry=None) -> dict:
 
 def validate_package(root: Path) -> Path:
     program = root / "programa"
-    for relative in ("python.exe", "pythonw.exe", "app/coletor/desktop.py", "ui/dist/index.html"):
+    for relative in (PYTHON_EXE, "pythonw.exe", "app/coletor/desktop.py", "ui/dist/index.html"):
         if not (program / relative).is_file():
             fail("portable_package_incomplete")
     return program
@@ -373,6 +374,18 @@ def capture_window(hwnd: int, destination: Path) -> dict:
         bitmap.Dispose()
 
 
+def _navigate_pages(window) -> None:
+    for label in PAGES[1:] + PAGES[:1]:
+        if not window.evaluate_js("""(() => {
+              const nav = document.querySelector('nav[aria-label="Navegação principal"]');
+              const button = [...(nav?.querySelectorAll('button') || [])].find(node => node.textContent.trim().startsWith(%s));
+              if (!button) return false;
+              button.click(); return true;
+            })()""" % json.dumps(label)):
+            fail("navigation_button_unavailable")
+        wait_js(window, "[...document.querySelectorAll('h1')].some(n => n.textContent.trim() === %s)" % json.dumps(label))
+
+
 def exercise_window(window, evidence: dict, screenshot: Path) -> None:
     checks = evidence["checks"]
     try:
@@ -397,15 +410,7 @@ def exercise_window(window, evidence: dict, screenshot: Path) -> None:
         if not checks["no_demo_in_native_window"]:
             fail("demo_visible_in_native_window")
         evidence["stage"] = "navigate_pages"
-        for label in PAGES[1:] + PAGES[:1]:
-            if not window.evaluate_js("""(() => {
-              const nav = document.querySelector('nav[aria-label="Navegação principal"]');
-              const button = [...(nav?.querySelectorAll('button') || [])].find(node => node.textContent.trim().startsWith(%s));
-              if (!button) return false;
-              button.click(); return true;
-            })()""" % json.dumps(label)):
-                fail("navigation_button_unavailable")
-            wait_js(window, "[...document.querySelectorAll('h1')].some(n => n.textContent.trim() === %s)" % json.dumps(label))
+        _navigate_pages(window)
         checks["four_pages_navigated"] = True
         evidence["pages_verified"] = PAGES
         evidence["stage"] = "bridge_status"
@@ -440,6 +445,27 @@ def close_window(window):
         window.destroy()
 
 
+def _check_institutional_entry(window, evidence: dict, access, output_dir: Path) -> None:
+    try:
+        wait_js(window, "!!window.pywebview?.api?.get_institutional_access_status && [...document.querySelectorAll('h1')].some(n=>n.textContent==='Entrar no Ecossistema')")
+        evidence["checks"]["institutional_entry_visible"] = True
+        window.evaluate_js("window.__deniedNativeDemo=null;window.pywebview.api.load_demo().then(r=>window.__deniedNativeDemo=r);true")
+        wait_js(window, "!!window.__deniedNativeDemo")
+        denied = window.evaluate_js("window.__deniedNativeDemo")
+        if denied.get("code") != "ACCESS_REQUIRED" or "snapshot" in denied:
+            fail("native_command_not_denied")
+        evidence["checks"]["native_denial_before_work"] = True
+        access._synthetic_enable()
+        evidence["checks"]["fixture_authorized_only_python"] = True
+        window.evaluate_js("window.dispatchEvent(new Event('coletoraccesschanged'));true")
+        exercise_window(window, evidence, output_dir / "windows-portable.png")
+    except Exception as error:
+        evidence["failure"] = str(error) if isinstance(error, SmokeFailure) else "institutional_entry_check_failed"
+        evidence["error_type"] = type(error).__name__
+        evidence["status"] = "failed"
+        close_window(window)
+
+
 def run_worker(args) -> int:
     # Gate prevents all GUI/browser descendants until the parent assigns its job.
     if sys.stdin.readline() != "RUN\n":
@@ -448,7 +474,7 @@ def run_worker(args) -> int:
                 "_worker_output": str(args.worker_output)}
     try:
         program = validate_package(args.package_root)
-        evidence["checks"]["bundled_interpreter"] = Path(sys.executable).resolve() == (program / "python.exe").resolve()
+        evidence["checks"]["bundled_interpreter"] = Path(sys.executable).resolve() == (program / PYTHON_EXE).resolve()
         if not evidence["checks"]["bundled_interpreter"]:
             fail("bundled_interpreter_required")
         import coletor.desktop as desktop
@@ -466,24 +492,7 @@ def run_worker(args) -> int:
         access = synthetic_institutional_access(authorized=False)
 
         def institutional_entry(window):
-            try:
-                wait_js(window, "!!window.pywebview?.api?.get_institutional_access_status && [...document.querySelectorAll('h1')].some(n=>n.textContent==='Entrar no Ecossistema')")
-                evidence["checks"]["institutional_entry_visible"] = True
-                window.evaluate_js("window.__deniedNativeDemo=null;window.pywebview.api.load_demo().then(r=>window.__deniedNativeDemo=r);true")
-                wait_js(window, "!!window.__deniedNativeDemo")
-                denied = window.evaluate_js("window.__deniedNativeDemo")
-                if denied.get("code") != "ACCESS_REQUIRED" or "snapshot" in denied:
-                    fail("native_command_not_denied")
-                evidence["checks"]["native_denial_before_work"] = True
-                access._synthetic_enable()
-                evidence["checks"]["fixture_authorized_only_python"] = True
-                window.evaluate_js("window.dispatchEvent(new Event('coletoraccesschanged'));true")
-                exercise_window(window, evidence, args.output_dir / "windows-portable.png")
-            except Exception as error:
-                evidence["failure"] = str(error) if isinstance(error, SmokeFailure) else "institutional_entry_check_failed"
-                evidence["error_type"] = type(error).__name__
-                evidence["status"] = "failed"
-                close_window(window)
+            _check_institutional_entry(window, evidence, access, args.output_dir)
 
         desktop.run_desktop(callback=institutional_entry,
                             settings_directory=args.output_dir / "isolated-settings", access=access)
@@ -492,7 +501,8 @@ def run_worker(args) -> int:
         if evidence["status"] != "passed" or not all(evidence["checks"].get(key) is True for key in REQUIRED_CHECKS):
             fail("required_window_check_failed")
         return_code = 0
-    except BaseException as error:
+    # Any exit, even an interrupt, must still leave this worker's evidence.
+    except BaseException as error:  # NOSONAR
         evidence["status"] = "failed"
         evidence.setdefault("failure", str(error) if isinstance(error, SmokeFailure) else "worker_failed")
         evidence.setdefault("error_type", type(error).__name__)
@@ -500,6 +510,46 @@ def run_worker(args) -> int:
     evidence.pop("_worker_output", None)
     write_json(args.worker_output, evidence)
     return return_code
+
+
+def _wait_for_worker(process, job, timeout: float, worker_output: Path, evidence: dict) -> None:
+    try:
+        process.communicate(input=b"RUN\n", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        evidence["failure"] = "native_window_timeout"
+    finally:
+        evidence["cleanup"] = job.finish(grace=0 if process.poll() is None else 5)
+        process.wait(timeout=10)
+        evidence["worker_exit_code"] = process.returncode
+        if worker_output.is_file():
+            evidence["worker"] = json.loads(worker_output.read_text(encoding="utf-8"))
+
+
+def _judge_worker(process, evidence: dict) -> None:
+    worker = evidence.get("worker", {})
+    passed = process.returncode == 0 and worker.get("status") == "passed" and all(
+        worker.get("checks", {}).get(key) is True for key in REQUIRED_CHECKS)
+    if "failure" not in evidence and passed and evidence["cleanup"]["verified"]:
+        evidence["status"] = "passed"
+        evidence["stage"] = "complete"
+    else:
+        evidence.setdefault("failure", "native_window_smoke_failed")
+
+
+def _stop_if_running(process) -> None:
+    if process is not None and process.poll() is None:
+        process.kill()
+        process.wait(timeout=10)
+
+
+def _close_leftover_job(job, evidence: dict) -> None:
+    if job is not None:
+        try:
+            if "cleanup" not in evidence:
+                evidence["cleanup"] = job.finish(grace=0)
+        except Exception:
+            evidence["cleanup"] = {"verified": False, "method": "windows_job_object"}
+        job.close()
 
 
 def run_orchestrator(args) -> int:
@@ -520,7 +570,7 @@ def run_orchestrator(args) -> int:
             fail("webview2_prerequisite_missing_no_install_attempted")
         with tempfile.TemporaryDirectory(prefix="coletor-window-smoke-") as temporary:
             worker_output = Path(temporary) / "worker-evidence.json"
-            command = [str(program / "python.exe"), "-I", str(Path(__file__).resolve()),
+            command = [str(program / PYTHON_EXE), "-I", str(Path(__file__).resolve()),
                        "--worker", "--package-root", str(args.package_root), "--output-dir", str(args.output_dir),
                        "--worker-output", str(worker_output)]
             job = WindowsJob()
@@ -530,24 +580,8 @@ def run_orchestrator(args) -> int:
                                            stderr=subprocess.DEVNULL, close_fds=True)
                 job.assign(process.pid)
                 evidence["stage"] = "native_window_test"
-                try:
-                    process.communicate(input=b"RUN\n", timeout=args.timeout)
-                except subprocess.TimeoutExpired:
-                    evidence["failure"] = "native_window_timeout"
-                finally:
-                    evidence["cleanup"] = job.finish(grace=0 if process.poll() is None else 5)
-                    process.wait(timeout=10)
-                    evidence["worker_exit_code"] = process.returncode
-                    if worker_output.is_file():
-                        evidence["worker"] = json.loads(worker_output.read_text(encoding="utf-8"))
-                worker = evidence.get("worker", {})
-                passed = process.returncode == 0 and worker.get("status") == "passed" and all(
-                    worker.get("checks", {}).get(key) is True for key in REQUIRED_CHECKS)
-                if "failure" not in evidence and passed and evidence["cleanup"]["verified"]:
-                    evidence["status"] = "passed"
-                    evidence["stage"] = "complete"
-                else:
-                    evidence.setdefault("failure", "native_window_smoke_failed")
+                _wait_for_worker(process, job, args.timeout, worker_output, evidence)
+                _judge_worker(process, evidence)
             finally:
                 # Release the worker's current-directory handle before deleting
                 # its temporary directory, including failures at the stdin gate.
@@ -558,24 +592,15 @@ def run_orchestrator(args) -> int:
                     finally:
                         job.close()
                         job = None
-                if process is not None and process.poll() is None:
-                    process.kill()
-                    process.wait(timeout=10)
-    except BaseException as error:
+                _stop_if_running(process)
+    # Any exit, even an interrupt, must still stop the worker and leave the evidence file.
+    except BaseException as error:  # NOSONAR
         evidence["failure"] = str(error) if isinstance(error, SmokeFailure) else "orchestrator_failed"
         evidence["error_type"] = type(error).__name__
     finally:
         # A failed assignment leaves a worker at the stdin gate, with no GUI.
-        if job is not None:
-            try:
-                if "cleanup" not in evidence:
-                    evidence["cleanup"] = job.finish(grace=0)
-            except Exception:
-                evidence["cleanup"] = {"verified": False, "method": "windows_job_object"}
-            job.close()
-        if process is not None and process.poll() is None:
-            process.kill()
-            process.wait(timeout=10)
+        _close_leftover_job(job, evidence)
+        _stop_if_running(process)
         evidence["elapsed_seconds"] = round(time.monotonic() - started, 2)
         write_json(evidence_path, evidence)
     print(json.dumps({"status": evidence["status"], "evidence": evidence_path.name,
@@ -598,7 +623,7 @@ def parse_args(argv=None):
     if args.worker and args.worker_output is None:
         parser.error("internal worker requires --worker-output")
     if args.python_executable is not None:
-        if args.python_executable.name.lower() != "python.exe":
+        if args.python_executable.name.lower() != PYTHON_EXE:
             parser.error("--python must name the bundled python.exe")
         args.package_root = args.python_executable.resolve().parent.parent
     args.package_root = args.package_root.resolve()

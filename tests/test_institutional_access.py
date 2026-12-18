@@ -351,8 +351,9 @@ class InstitutionalAccessTests(unittest.TestCase):
     def test_current_me_identity_is_not_collector_authorization(self):
         identity = {'authenticated': True, 'identityKey': 'synthetic:1', 'expiresAt': stamp(NOW+60),
                     'roles': ['ADMINISTRADOR'], 'capabilities': ['gradebook.persistence.admin']}
+        reply = OnlineResponse(200, PROPOSED_ACCESS_URL, json.dumps(identity).encode())
         with self.assertRaises(AccessDenied):
-            validate_authorization(OnlineResponse(200, PROPOSED_ACCESS_URL, json.dumps(identity).encode()), NOW)
+            validate_authorization(reply, NOW)
 
     def test_unverified_revocation_or_other_capability_denied(self):
         for item in [response(revocationChecked=False), response(capability='platform.modules.read'),
@@ -497,19 +498,22 @@ class InstitutionalAccessTests(unittest.TestCase):
         self.assertFalse(gate.refused())
 
     def test_local_check_cannot_extend_expired_directory_evidence(self):
+        reply = response(directoryCheckedAt=stamp(NOW-301), directoryValidUntil=stamp(NOW-1))
         with self.assertRaises(AccessDenied):
-            validate_authorization(response(directoryCheckedAt=stamp(NOW-301),
-                directoryValidUntil=stamp(NOW-1)), NOW)
+            validate_authorization(reply, NOW)
 
     def test_lease_cannot_outlive_directory_window(self):
+        reply = response(expiresAt=stamp(NOW+301))
         with self.assertRaises(AccessDenied):
-            validate_authorization(response(expiresAt=stamp(NOW+301)), NOW)
+            validate_authorization(reply, NOW)
+        reply = response(directoryValidUntil=stamp(NOW+600))
         with self.assertRaises(AccessDenied):
-            validate_authorization(response(directoryValidUntil=stamp(NOW+600)), NOW)
+            validate_authorization(reply, NOW)
 
     def test_old_identity_contract_without_directory_proof_is_rejected(self):
+        reply = response(contractVersion=1)
         with self.assertRaises(AccessDenied):
-            validate_authorization(response(contractVersion=1), NOW)
+            validate_authorization(reply, NOW)
 
 
 if __name__ == '__main__':
