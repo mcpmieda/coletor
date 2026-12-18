@@ -44,6 +44,8 @@ PYTHON_VERSION = "3.13.16"
 PYTHON_URL = "https://www.python.org/ftp/python/3.13.16/python-3.13.16-embed-amd64.zip"
 PYTHON_SHA256 = "97dae5274cc54867065e8d5a3226e48c35017ed332a0fdb0e27d5b5821961297"
 DEFAULT_OUTPUT = ROOT / "dist/windows-portable"
+MANIFEST_NAME = "MANIFEST.json"
+TRAY_PROOF_REQUIRED = "Native tray test must pass before creating a distributable"
 
 
 def sha256(path):
@@ -89,6 +91,7 @@ def ui_license_notices(destination):
 
 
 LAUNCHER = "ColetorFrequencia.exe"
+COMPILER = "csc.exe"
 
 
 def windows_directory():
@@ -147,7 +150,7 @@ def trusted_compiler():
     folder = windows / "Microsoft.NET/Framework64/v4.0.30319"
     evidence = []
     # Explicit /nostdlib references below prevent compiler probing other SDKs.
-    for name in ("csc.exe", "mscorlib.dll", "System.dll", "System.Windows.Forms.dll"):
+    for name in (COMPILER, "mscorlib.dll", "System.dll", "System.Windows.Forms.dll"):
         path = folder / name
         if not path.is_file() or path.resolve() != path:
             raise RuntimeError("Required system compiler component missing or redirected: " + name)
@@ -155,10 +158,10 @@ def trusted_compiler():
         if (meta.get("signature_status") != "Valid" or "O=Microsoft Corporation" not in (meta.get("signer") or "")
                 or meta.get("company") != "Microsoft Corporation" or not meta.get("file_version")):
             raise RuntimeError("Microsoft compiler component validation failed: " + name)
-        if name == "csc.exe" and (meta.get("original_filename") or "").lower() != "csc.exe":
+        if name == COMPILER and (meta.get("original_filename") or "").lower() != COMPILER:
             raise RuntimeError("Unexpected compiler identity")
         evidence.append({"path": path.relative_to(windows).as_posix(), **meta})
-    return folder / "csc.exe", evidence
+    return folder / COMPILER, evidence
 
 
 def compiler_diagnostic(value, *private_paths):
@@ -172,6 +175,15 @@ def write_installer_version(output, version=PRODUCT_VERSION):
     name = f"ColetorFrequencia-{version}-teste-windows-x64"
     (output / "version.iss").write_text(f'#define AppVersion "{version}"\n'
         f'#define BundleRoot "..\\dist\\windows-portable\\{name}"\n', encoding="ascii")
+
+
+def _launcher_trust(metadata):
+    """Unsigned, signed (trusted or not), or refused when the signature fails verification."""
+    if metadata.get("signature_status") == "NotSigned":
+        return "unsigned"
+    if metadata.get("signature_status") in {"Valid", "UnknownError", "NotTrusted"} and metadata.get("signer"):
+        return "signed-valid" if metadata["signature_status"] == "Valid" else "signed-untrusted"
+    raise RuntimeError("Launcher signature failed verification")
 
 
 def build_launcher(runtime, *, version=PRODUCT_VERSION, source=None, icon=None):
@@ -203,12 +215,7 @@ def build_launcher(runtime, *, version=PRODUCT_VERSION, source=None, icon=None):
         if signing.returncode:
             raise RuntimeError("Configured launcher code signing failed")
         metadata = inspect_binary(target)
-        if metadata.get("signature_status") == "NotSigned":
-            metadata["trust"] = "unsigned"
-        elif metadata.get("signature_status") in {"Valid", "UnknownError", "NotTrusted"} and metadata.get("signer"):
-            metadata["trust"] = "signed-valid" if metadata["signature_status"] == "Valid" else "signed-untrusted"
-        else:
-            raise RuntimeError("Launcher signature failed verification")
+        metadata["trust"] = _launcher_trust(metadata)
         if metadata.get("file_version") != version + ".0" or metadata.get("product_version") != version:
             raise RuntimeError("Launcher version differs from product version")
         return {"file": "programa/" + LAUNCHER, "version_source": "app/coletor/__init__.py", "compiler": compiler,
@@ -286,7 +293,7 @@ def build(output, source_commit):
     for p in sorted(bundle.rglob("*")):
         if p.is_file():
             manifest["files"].append({"path": p.relative_to(bundle).as_posix(), "size": p.stat().st_size, "sha256": sha256(p)})
-    (bundle / "MANIFEST.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    (bundle / MANIFEST_NAME).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     write_installer_version(output)
     print(json.dumps({"bundle": str(bundle), "files": len(manifest["files"])}))
 
@@ -306,13 +313,13 @@ def validate_tray_evidence(report):
             or report.get("only_nonsecret_settings_retained") is not True
             or not isinstance(workers, list) or len(workers) != 2
             or {w.get("scenario") for w in workers if isinstance(w, dict)} != {"quit", "close"}):
-        raise ValueError("Native tray test must pass before creating a distributable")
+        raise ValueError(TRAY_PROOF_REQUIRED)
     for worker in workers:
         required = common | (extended if worker["scenario"] == "quit" else close)
         if (worker.get("status") != "passed" or worker.get("cleanup", {}).get("verified") is not True
                 or worker.get("cleanup", {}).get("remaining_processes") != 0
                 or any(worker.get("checks", {}).get(key) is not True for key in required)):
-            raise ValueError("Native tray test must pass before creating a distributable")
+            raise ValueError(TRAY_PROOF_REQUIRED)
 
 
 def validate_manual_evidence(report, browser=False):
@@ -335,14 +342,7 @@ def validate_manual_evidence(report, browser=False):
         raise ValueError("Denied redirect destinations must never be contacted")
 
 
-def package_zip(output, evidence, settings_evidence=None, tray_evidence=None, manual_evidence=None, browser_evidence=None, device_evidence=None, frequency_evidence=None):
-    bundle = output / NAME
-    report = json.loads(evidence.read_text(encoding="utf-8"))
-    if report.get("status") != "passed" or report.get("cleanup", {}).get("verified") is not True:
-        raise ValueError("Native Windows smoke must pass before creating a distributable")
-    if settings_evidence is None:
-        raise ValueError("Native local settings test must pass before creating a distributable")
-    settings_report = json.loads(settings_evidence.read_text(encoding="utf-8"))
+def _validate_settings_evidence(settings_report):
     workers = settings_report.get("workers", [])
     if (settings_report.get("test") != "portable_windows_local_settings" or settings_report.get("status") != "passed"
             or settings_report.get("cleanup", {}).get("verified") is not True
@@ -354,16 +354,9 @@ def package_zip(output, evidence, settings_evidence=None, tray_evidence=None, ma
                    or w.get("checks", {}).get("window_closed") is not True
                    or w.get("checks", {}).get("native_window_visible") is not True for w in workers)):
         raise ValueError("Native local settings test must pass before creating a distributable")
-    if tray_evidence is None:
-        raise ValueError("Native tray test must pass before creating a distributable")
-    validate_tray_evidence(json.loads(tray_evidence.read_text(encoding="utf-8")))
-    if manual_evidence is None or browser_evidence is None:
-        raise ValueError("Manual session QA must pass before creating a distributable")
-    validate_manual_evidence(json.loads(manual_evidence.read_text(encoding="utf-8")))
-    validate_manual_evidence(json.loads(browser_evidence.read_text(encoding="utf-8")), browser=True)
-    if device_evidence is None:
-        raise ValueError("Anonymous native device proof QA must pass before packaging")
-    device = json.loads(device_evidence.read_text(encoding="utf-8"))
+
+
+def _validate_device_evidence(device):
     required = {"native-cng-pairing-verified-by-backend", "native-cng-access-verified-by-backend", "native-cng-revoke-verified-by-backend",
                 "native-cng-frequency-verified-by-backend", "native-cng-frequency-altered-payload-rejected"}
     if (device.get("passed") is not True or device.get("synthetic_backend") is not True
@@ -371,13 +364,36 @@ def package_zip(output, evidence, settings_evidence=None, tray_evidence=None, ma
             or device.get("named_keys_created") != 0 or device.get("anonymous_keys_created") != 1
             or device.get("anonymous_keys_released") != 1 or not required.issubset(device.get("checks", []))):
         raise ValueError("Anonymous native device proof QA must pass before packaging")
-    if frequency_evidence is None: raise ValueError('Native operational frequency proof must pass before packaging')
-    frequency = json.loads(frequency_evidence.read_text(encoding='utf-8'))
+
+
+def _validate_frequency_evidence(frequency):
     if (frequency.get('test') != 'portable_windows_frequency_v2' or frequency.get('status') != 'passed'
             or frequency.get('failures') != 0 or frequency.get('errors') != 0 or frequency.get('skips') != 0
             or not isinstance(frequency.get('tests'), int) or frequency['tests'] < 22):
         raise ValueError('Native operational frequency proof must pass before packaging')
-    manifest_path = bundle / "MANIFEST.json"
+
+
+def package_zip(output, evidence, settings_evidence=None, tray_evidence=None, manual_evidence=None, browser_evidence=None, device_evidence=None, frequency_evidence=None):
+    bundle = output / NAME
+    report = json.loads(evidence.read_text(encoding="utf-8"))
+    if report.get("status") != "passed" or report.get("cleanup", {}).get("verified") is not True:
+        raise ValueError("Native Windows smoke must pass before creating a distributable")
+    if settings_evidence is None:
+        raise ValueError("Native local settings test must pass before creating a distributable")
+    _validate_settings_evidence(json.loads(settings_evidence.read_text(encoding="utf-8")))
+    if tray_evidence is None:
+        raise ValueError(TRAY_PROOF_REQUIRED)
+    validate_tray_evidence(json.loads(tray_evidence.read_text(encoding="utf-8")))
+    if manual_evidence is None or browser_evidence is None:
+        raise ValueError("Manual session QA must pass before creating a distributable")
+    validate_manual_evidence(json.loads(manual_evidence.read_text(encoding="utf-8")))
+    validate_manual_evidence(json.loads(browser_evidence.read_text(encoding="utf-8")), browser=True)
+    if device_evidence is None:
+        raise ValueError("Anonymous native device proof QA must pass before packaging")
+    _validate_device_evidence(json.loads(device_evidence.read_text(encoding="utf-8")))
+    if frequency_evidence is None: raise ValueError('Native operational frequency proof must pass before packaging')
+    _validate_frequency_evidence(json.loads(frequency_evidence.read_text(encoding='utf-8')))
+    manifest_path = bundle / MANIFEST_NAME
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["native_smoke"] = "passed-in-private-windows-ci"
     manifest["local_settings_smoke"] = "passed-in-private-windows-ci"
@@ -397,7 +413,7 @@ def package_zip(output, evidence, settings_evidence=None, tray_evidence=None, ma
     path = output / f"{NAME}.zip"
     with ZipFile(path, "w", ZIP_DEFLATED, compresslevel=9) as z:
         # Package only the pre-test inventory. Never sweep up a profile or log.
-        for name in [item["path"] for item in manifest["files"]] + ["MANIFEST.json"]:
+        for name in [item["path"] for item in manifest["files"]] + [MANIFEST_NAME]:
             z.write(bundle / name, NAME + "/" + name)
     (output / (path.name + ".sha256")).write_text(f"{sha256(path)}  {path.name}\n", encoding="ascii")
     print(json.dumps({"file": str(path), "size": path.stat().st_size, "sha256": sha256(path)}))

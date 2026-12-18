@@ -12,6 +12,8 @@ spec=importlib.util.spec_from_file_location("portable_smoke",Path(__file__).with
 smoke=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
 SCENARIOS=("save","reopen","restored","recovered")
+DIALOG_ROOT="document.querySelector('[role=dialog]')"
+SETTINGS_FILE="settings.json"
 
 
 def click(window,label,root="document"):
@@ -73,7 +75,7 @@ def open_agenda(window):
 
 def save_agenda(window):
     smoke.wait_js(window,"[...document.querySelector('[role=dialog]').querySelectorAll('button')].some(n=>n.textContent.trim()==='Salvar'&&!n.disabled)")
-    click(window,"Salvar","document.querySelector('[role=dialog]')")
+    click(window,"Salvar",DIALOG_ROOT)
     smoke.wait_js(window,"!document.querySelector('[role=dialog]')")
 
 
@@ -107,7 +109,7 @@ def exercise(window,args,result):
             result["stage"]="open_per_shift_agenda"
             open_agenda(window)
             require("fresh_default_schedule_weekdays_only",window.evaluate_js(saturday_js(False)))
-            click(window,"Adicionar horário","document.querySelector('[role=dialog]')")
+            click(window,"Adicionar horário",DIALOG_ROOT)
             smoke.wait_js(window,"!!document.querySelector('[role=dialog] [data-time-row]')")
             result["stage"]="enable_saturday_morning"
             toggle_saturday(window,True)
@@ -133,12 +135,12 @@ def exercise(window,args,result):
             require("other_preferences_preserved",window.evaluate_js("document.documentElement.dataset.theme==='dark' && !!document.querySelector('.fox-stage')"))
             open_agenda(window)
             require("restored_schedule_survives_close",window.evaluate_js(saturday_js(False)))
-            click(window,"Cancelar","document.querySelector('[role=dialog]')")
+            click(window,"Cancelar",DIALOG_ROOT)
         else:
             require("corrupt_file_defaults_visible",window.evaluate_js("document.documentElement.dataset.theme!=='dark' && !!document.querySelector('.fox-stage')"))
             open_agenda(window)
             require("shared_agenda_unaffected_by_local_file",window.evaluate_js(saturday_js(False)))
-            click(window,"Cancelar","document.querySelector('[role=dialog]')")
+            click(window,"Cancelar",DIALOG_ROOT)
             page(window,"Ajustes")
             click(window,"Escuro")
             stored(window,lambda r:not r.get("notice") and r["settings"]["theme"]=="dark")
@@ -166,12 +168,46 @@ def worker(args):
         if Path(desktop.__file__).resolve().parent.parent.parent!=program: smoke.fail("bundled_settings_application_required")
         desktop.run_desktop(callback=lambda window:exercise(window,args,result),settings_directory=args.settings_directory, access=smoke.synthetic_institutional_access(shared_fixture=args.settings_directory.parent/"shared-school-fixture.json"))
         result["checks"]["window_closed"]=True
-    except BaseException as error:
+    # Any exit, even an interrupt, must still leave this worker's report.
+    except BaseException as error:  # NOSONAR
         result["failure"]=str(error) if isinstance(error,smoke.SmokeFailure) else "settings_worker_failed"
         result["error_type"]=type(error).__name__
         result["status"]="failed"
     smoke.write_json(args.worker_output,result)
     return 0 if result["status"]=="passed" else 1
+
+
+def _check_persisted_files(isolated, other_app_settings):
+    if other_app_settings.read_bytes()!=b"UNRELATED_APP_SENTINEL": smoke.fail("other_application_modified")
+    data=json.loads((isolated/SETTINGS_FILE).read_text(encoding="utf-8"))
+    if set(data)!={"schemaVersion","schedule","theme","fox","browser","classes","notifications"}: smoke.fail("unexpected_persistent_data")
+    if sorted(p.name for p in isolated.iterdir()) not in (["collector-instance.lock", SETTINGS_FILE, "settings.lock"],["collector-instance.lock", SETTINGS_FILE, "settings.lock", "ui-snapshot.json"]): smoke.fail("unexpected_settings_file")
+    snapshot=isolated/"ui-snapshot.json"
+    # The instant-open summary is display data only: never a secret.
+    if snapshot.is_file() and any(word in snapshot.read_text(encoding="utf-8").lower() for word in ("password","senha","token","secret")): smoke.fail("secret_in_ui_snapshot")
+
+
+def _run_scenario(args,program,root,isolated,other_app_settings,scenario,report):
+    if scenario=="recovered": (isolated/SETTINGS_FILE).write_bytes(b"{controlled-invalid-synthetic")
+    output=root/(scenario+".json"); job,process=smoke.WindowsJob(),None
+    try:
+        command=[str(program/"python.exe"),"-I",str(Path(__file__).resolve()),"--package-root",str(args.package_root),
+                 "--output-dir",str(args.output_dir),"--worker","--worker-output",str(output),"--settings-directory",str(isolated),"--scenario",scenario]
+        process=subprocess.Popen(command,cwd=root,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        job.assign(process.pid)
+        try: process.communicate(input=b"RUN\n",timeout=args.timeout)
+        except subprocess.TimeoutExpired: smoke.fail("settings_window_timeout")
+        finally:
+            cleanup=job.finish(grace=0 if process.poll() is None else 5); process.wait(timeout=10)
+            report["cleanup"]["verified"] &= cleanup["verified"]
+            report["cleanup"]["remaining_processes"] += cleanup["remaining_processes"]
+        result=json.loads(output.read_text(encoding="utf-8")) if output.is_file() else {"status":"failed"}
+        result["cleanup"]=cleanup; report["workers"].append(result)
+        if process.returncode!=0 or result["status"]!="passed": smoke.fail("settings_scenario_failed")
+        _check_persisted_files(isolated,other_app_settings)
+    finally:
+        job.close()
+        if process is not None and process.poll() is None: process.kill();process.wait(timeout=10)
 
 
 def orchestrator(args):
@@ -184,39 +220,15 @@ def orchestrator(args):
         if not smoke.probe_webview2()["installed"]: smoke.fail("webview2_prerequisite_missing_no_install_attempted")
         with tempfile.TemporaryDirectory(prefix="coletor-settings-test-") as temporary:
             root=Path(temporary); isolated=root/"ColetorFrequenciaSmecel"
-            sentinel=root/"Atualizador de Planilhas"/"settings.json"
-            sentinel.parent.mkdir(); sentinel.write_bytes(b"UNRELATED_APP_SENTINEL")
+            other_app_settings=root/"Atualizador de Planilhas"/SETTINGS_FILE
+            other_app_settings.parent.mkdir(); other_app_settings.write_bytes(b"UNRELATED_APP_SENTINEL")
             for scenario in SCENARIOS:
-                if scenario=="recovered": (isolated/"settings.json").write_bytes(b"{controlled-invalid-synthetic")
-                output=root/(scenario+".json"); job,process=smoke.WindowsJob(),None
-                try:
-                    command=[str(program/"python.exe"),"-I",str(Path(__file__).resolve()),"--package-root",str(args.package_root),
-                             "--output-dir",str(args.output_dir),"--worker","--worker-output",str(output),"--settings-directory",str(isolated),"--scenario",scenario]
-                    process=subprocess.Popen(command,cwd=root,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                    job.assign(process.pid)
-                    try: process.communicate(input=b"RUN\n",timeout=args.timeout)
-                    except subprocess.TimeoutExpired: smoke.fail("settings_window_timeout")
-                    finally:
-                        cleanup=job.finish(grace=0 if process.poll() is None else 5); process.wait(timeout=10)
-                        report["cleanup"]["verified"] &= cleanup["verified"]
-                        report["cleanup"]["remaining_processes"] += cleanup["remaining_processes"]
-                    result=json.loads(output.read_text(encoding="utf-8")) if output.is_file() else {"status":"failed"}
-                    result["cleanup"]=cleanup; report["workers"].append(result)
-                    if process.returncode!=0 or result["status"]!="passed": smoke.fail("settings_scenario_failed")
-                    if sentinel.read_bytes()!=b"UNRELATED_APP_SENTINEL": smoke.fail("other_application_modified")
-                    data=json.loads((isolated/"settings.json").read_text(encoding="utf-8"))
-                    if set(data)!={"schemaVersion","schedule","theme","fox","browser","classes","notifications"}: smoke.fail("unexpected_persistent_data")
-                    if sorted(p.name for p in isolated.iterdir()) not in (["collector-instance.lock", "settings.json", "settings.lock"],["collector-instance.lock", "settings.json", "settings.lock", "ui-snapshot.json"]): smoke.fail("unexpected_settings_file")
-                    snapshot=isolated/"ui-snapshot.json"
-                    # The instant-open summary is display data only: never a secret.
-                    if snapshot.is_file() and any(word in snapshot.read_text(encoding="utf-8").lower() for word in ("password","senha","token","secret")): smoke.fail("secret_in_ui_snapshot")
-                finally:
-                    job.close()
-                    if process is not None and process.poll() is None: process.kill();process.wait(timeout=10)
+                _run_scenario(args,program,root,isolated,other_app_settings,scenario,report)
             report["other_application_unchanged"]=True
             report["only_nonsecret_settings_retained"]=True
             if report["cleanup"]["verified"]: report["status"]="passed"
-    except BaseException as error:
+    # Any exit, even an interrupt, must still leave the evidence file.
+    except BaseException as error:  # NOSONAR
         report["failure"]=str(error) if isinstance(error,smoke.SmokeFailure) else "settings_orchestrator_failed"
         report["error_type"]=type(error).__name__
     smoke.write_json(args.output_dir/"windows-settings-smoke.json",report)

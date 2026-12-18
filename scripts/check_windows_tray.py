@@ -76,6 +76,122 @@ def media(window, tray, reduced):
     smoke.wait_js(window,"matchMedia('(prefers-reduced-motion: reduce)').matches==="+str(reduced).lower())
     wait(lambda:tray._state.snapshot()["reduced_motion"] is reduced)
 
+def _exercise_registration_and_idle(window,tray,result,require):
+    if tray._disposed: smoke.fail("tray_start_failed_"+getattr(tray,"_startup_error_type","unknown"))
+    smoke.wait_js(window,"!!document.querySelector('h1') && !!window.pywebview?.api?.get_desktop_status")
+    smoke.wait_js(window,"document.body.innerText.includes('Ocultar na bandeja')")
+    window.evaluate_js("window.__trayQaErrors=0;addEventListener('error',()=>window.__trayQaErrors++);addEventListener('unhandledrejection',()=>window.__trayQaErrors++);true")
+    info,handle=smoke.native_info(window)
+    require("native_window_visible",info["visible"] and info["edgechromium"])
+    data=inspect(tray)
+    require("native_tray_registered",data["registered"] and data["visible"])
+    tray._invoke(lambda:setattr(tray._notify,"Visible",False))
+    require("unregistered_tray_cannot_hide","error" in tray.hide() and inspect(tray)["window_visible"] and not tray.available())
+    tray._invoke(lambda:setattr(tray._notify,"Visible",True))
+    wait(lambda:inspect(tray)["registered"])
+    # Resting fox: calm gestures (blinks, ear
+    # droops, nods) held about 1.2 s each, so about 10 changes in 13 s.
+    # CI images often disable Windows animations (prefers-reduced-motion),
+    # which correctly keeps the fox still; measure motion with it allowed.
+    media(window,tray,False)
+    wait(lambda:inspect(tray)["activity"]=="idle" and inspect(tray)["timer"])
+    before=inspect(tray)["frame_updates"]; time.sleep(13); after=inspect(tray)
+    result["idle_frame_updates"]=after["frame_updates"]-before
+    require("idle_motion_gentle",5<=after["frame_updates"]-before<=16)
+    require("window_icon_follows_fox",after["window_icon_matches"])
+    require("fox_icon_shown",data["icon"] in {"fox-idle","fox-blink","fox-ear","fox-ear-right","fox-ears","fox-bob"})
+    return handle
+
+def _exercise_repeated_show_hide(tray,require,menu,handle):
+    for _ in range(6):
+        tray._invoke(tray._hide); require("same_window_after_repeated_show_hide",not inspect(tray)["window_visible"])
+        menu(tray._open_item); menu(tray._open_item)
+        require("same_window_after_repeated_show_hide",inspect(tray)["window_visible"] and inspect(tray)["handle"]==handle)
+
+def _exercise_quit_menu(window,tray,args,result,require,menu,handle):
+    # Unattended collection drives the fox: simulate the collector's
+    # states through the same provider the desktop bridge installs.
+    real_status=tray.status_provider
+    calls=[]
+    tray.collect_action=lambda:calls.append("collect")
+    tray.pause_action=lambda paused:calls.append(("pause",paused))
+    try:
+        tray.status_provider=lambda:{"active":True,"state":"ready","localPaused":False}
+        tray._invoke(lambda:tray._menu_opening())
+        require("menu_header_shows_live_status","\nColeta ativa" in tray._status_item.Text and tray._collect_item.Enabled)
+        menu(tray._collect_item); menu(tray._pause_item)
+        wait(lambda:calls==["collect",("pause",True)])
+        require("menu_collect_and_pause_reach_collector")
+        tray.notifications_provider=lambda:True
+        tray.notifications_action=lambda show:calls.append(("notifications",show))
+        tray.logs_action=lambda:calls.append("logs")
+        tray._invoke(lambda:tray._menu_opening())
+        checked_before=bool(tray._notify_item.Checked)
+        menu(tray._notify_item); menu(tray._logs_item)
+        wait(lambda:("notifications",False) in calls and "logs" in calls)
+        require("menu_notifications_and_logs",checked_before and not tray._notify_item.Checked
+                # Same composition as the Atualizador: header, then these items in order.
+                and [i.Text for i in tray._menu.Items if i.Text][1:]==["Abrir painel","Coletar agora","Pausar a coleta",
+                    "Mostrar notificações","Abrir pasta de logs","Encerrar coletor"])
+        media(window,tray,False)
+        tray.status_provider=lambda:{"active":True,"state":"collecting","localPaused":False}
+        tray._invoke(tray._refresh)
+        wait(lambda:inspect(tray)["activity"]=="reading" and inspect(tray)["timer"])
+        require("actual_collection_state","Coletando" in inspect(tray)["tooltip"])
+        tray._invoke(lambda:tray._menu_opening())
+        require("collect_disabled_while_collecting",not tray._collect_item.Enabled)
+        before=inspect(tray)["frame_updates"]; time.sleep(1.95); after=inspect(tray)["frame_updates"]
+        result["reading_frame_updates"]=after-before
+        require("reading_animation_bounded",2<=after-before<=4)
+        result["reading_screenshot"]=smoke.capture_window(handle,args.output_dir/"tray-collecting.png")
+        media(window,tray,True)
+        wait(lambda:not inspect(tray)["timer"])
+        before=inspect(tray)["frame_updates"];time.sleep(.8)
+        require("reduced_motion_stops_native_timer",inspect(tray)["frame_updates"]==before)
+        media(window,tray,False)
+        tray.status_provider=lambda:{"active":True,"state":"error","localPaused":False}
+        tray._invoke(tray._refresh)
+        wait(lambda:inspect(tray)["activity"]=="error")
+        data=inspect(tray)
+        require("error_state_static_and_generic",not data["timer"] and data["icon"]=="fox-error" and data["tooltip"].endswith("Precisa de atenção"))
+        tray._invoke(lambda:tray._menu_opening())
+        require("menu_header_flags_error",tray._status_item.Text.split("\n")[1].startswith("!"))
+        result["error_screenshot"]=smoke.capture_window(handle,args.output_dir/"tray-error.png")
+    finally:
+        tray.status_provider=real_status
+        tray._invoke(tray._refresh)
+
+def _exercise_close_hides(window,tray,require,menu,handle):
+    real_status=tray.status_provider
+    tray.status_provider=lambda:{"active":True,"state":"ready"}
+    try:
+        tray._invoke(tray._form.Close)
+        wait(lambda:not inspect(tray)["window_visible"])
+        require("active_collection_close_hides",not tray._disposed and not window.native.IsDisposed)
+    finally:
+        tray.status_provider=real_status
+    menu(tray._open_item)
+    wait(lambda:inspect(tray)["window_visible"])
+    for status, check in (({'active': False, 'state': 'connect'}, 'inactive_close_hides'), (None, 'unknown_status_close_hides')):
+        tray.status_provider=lambda value=status: value
+        tray._invoke(tray._refresh)
+        tray._invoke(tray._form.Close)
+        wait(lambda:not inspect(tray)["window_visible"])
+        require(check, not tray._disposed and not window.native.IsDisposed)
+        before=inspect(tray)["frame_updates"]
+        time.sleep(3.1)
+        after=inspect(tray)
+        require("hidden_native_motion_continues", after["registered"] and after["timer"] and after["frame_updates"] > before)
+        menu(tray._open_item)
+        wait(lambda:inspect(tray)["window_visible"])
+        require("same_window_after_repeated_show_hide",inspect(tray)["handle"]==handle)
+    tray.status_provider=real_status
+
+def _quit_explicitly(window,tray,menu):
+    if not tray._disposed:
+        menu(tray._quit_item)  # Explicit exit, unlike the window's X.
+    if not window.native.IsDisposed: window.destroy()
+
 def exercise(window,args,result):
     from System import Array, Object
     from System.Drawing import Point
@@ -92,33 +208,8 @@ def exercise(window,args,result):
     def menu(item):
         tray._invoke(lambda:item.PerformClick())
     try:
-        if tray._disposed: smoke.fail("tray_start_failed_"+getattr(tray,"_startup_error_type","unknown"))
-        smoke.wait_js(window,"!!document.querySelector('h1') && !!window.pywebview?.api?.get_desktop_status")
-        smoke.wait_js(window,"document.body.innerText.includes('Ocultar na bandeja')")
-        window.evaluate_js("window.__trayQaErrors=0;addEventListener('error',()=>window.__trayQaErrors++);addEventListener('unhandledrejection',()=>window.__trayQaErrors++);true")
-        info,handle=smoke.native_info(window)
-        require("native_window_visible",info["visible"] and info["edgechromium"])
-        data=inspect(tray)
-        require("native_tray_registered",data["registered"] and data["visible"])
-        tray._invoke(lambda:setattr(tray._notify,"Visible",False))
-        require("unregistered_tray_cannot_hide","error" in tray.hide() and inspect(tray)["window_visible"] and not tray.available())
-        tray._invoke(lambda:setattr(tray._notify,"Visible",True))
-        wait(lambda:inspect(tray)["registered"])
-        # Resting fox: calm gestures (blinks, ear
-        # droops, nods) held about 1.2 s each, so about 10 changes in 13 s.
-        # CI images often disable Windows animations (prefers-reduced-motion),
-        # which correctly keeps the fox still; measure motion with it allowed.
-        media(window,tray,False)
-        wait(lambda:inspect(tray)["activity"]=="idle" and inspect(tray)["timer"])
-        before=inspect(tray)["frame_updates"]; time.sleep(13); after=inspect(tray)
-        result["idle_frame_updates"]=after["frame_updates"]-before
-        require("idle_motion_gentle",5<=after["frame_updates"]-before<=16)
-        require("window_icon_follows_fox",after["window_icon_matches"])
-        require("fox_icon_shown",data["icon"] in {"fox-idle","fox-blink","fox-ear","fox-ear-right","fox-ears","fox-bob"})
-        for _ in range(6):
-            tray._invoke(tray._hide); require("same_window_after_repeated_show_hide",not inspect(tray)["window_visible"])
-            menu(tray._open_item); menu(tray._open_item)
-            require("same_window_after_repeated_show_hide",inspect(tray)["window_visible"] and inspect(tray)["handle"]==handle)
+        handle=_exercise_registration_and_idle(window,tray,result,require)
+        _exercise_repeated_show_hide(tray,require,menu,handle)
         settings.click(window,"Ocultar na bandeja")
         wait(lambda:not inspect(tray)["window_visible"])
         result["hidden_document"] = bool(window.evaluate_js("document.hidden"))
@@ -143,83 +234,10 @@ def exercise(window,args,result):
         result["menu_screenshot"]=smoke.capture_window(int(tray._menu.Handle.ToInt64()),args.output_dir/("tray-menu-"+args.scenario+".png"))
         tray._invoke(tray._menu.Close)
         if args.scenario=="quit":
-            # Unattended collection drives the fox: simulate the collector's
-            # states through the same provider the desktop bridge installs.
-            real_status=tray.status_provider
-            calls=[]
-            tray.collect_action=lambda:calls.append("collect")
-            tray.pause_action=lambda paused:calls.append(("pause",paused))
-            try:
-                tray.status_provider=lambda:{"active":True,"state":"ready","localPaused":False}
-                tray._invoke(lambda:tray._menu_opening())
-                require("menu_header_shows_live_status","\nColeta ativa" in tray._status_item.Text and tray._collect_item.Enabled)
-                menu(tray._collect_item); menu(tray._pause_item)
-                wait(lambda:calls==["collect",("pause",True)])
-                require("menu_collect_and_pause_reach_collector")
-                tray.notifications_provider=lambda:True
-                tray.notifications_action=lambda show:calls.append(("notifications",show))
-                tray.logs_action=lambda:calls.append("logs")
-                tray._invoke(lambda:tray._menu_opening())
-                checked_before=bool(tray._notify_item.Checked)
-                menu(tray._notify_item); menu(tray._logs_item)
-                wait(lambda:("notifications",False) in calls and "logs" in calls)
-                require("menu_notifications_and_logs",checked_before and not tray._notify_item.Checked
-                        # Same composition as the Atualizador: header, then these items in order.
-                        and [i.Text for i in tray._menu.Items if i.Text][1:]==["Abrir painel","Coletar agora","Pausar a coleta",
-                            "Mostrar notificações","Abrir pasta de logs","Encerrar coletor"])
-                media(window,tray,False)
-                tray.status_provider=lambda:{"active":True,"state":"collecting","localPaused":False}
-                tray._invoke(tray._refresh)
-                wait(lambda:inspect(tray)["activity"]=="reading" and inspect(tray)["timer"])
-                require("actual_collection_state","Coletando" in inspect(tray)["tooltip"])
-                tray._invoke(lambda:tray._menu_opening())
-                require("collect_disabled_while_collecting",not tray._collect_item.Enabled)
-                before=inspect(tray)["frame_updates"]; time.sleep(1.95); after=inspect(tray)["frame_updates"]
-                result["reading_frame_updates"]=after-before
-                require("reading_animation_bounded",2<=after-before<=4)
-                result["reading_screenshot"]=smoke.capture_window(handle,args.output_dir/"tray-collecting.png")
-                media(window,tray,True)
-                wait(lambda:not inspect(tray)["timer"])
-                before=inspect(tray)["frame_updates"];time.sleep(.8)
-                require("reduced_motion_stops_native_timer",inspect(tray)["frame_updates"]==before)
-                media(window,tray,False)
-                tray.status_provider=lambda:{"active":True,"state":"error","localPaused":False}
-                tray._invoke(tray._refresh)
-                wait(lambda:inspect(tray)["activity"]=="error")
-                data=inspect(tray)
-                require("error_state_static_and_generic",not data["timer"] and data["icon"]=="fox-error" and data["tooltip"].endswith("Precisa de atenção"))
-                tray._invoke(lambda:tray._menu_opening())
-                require("menu_header_flags_error",tray._status_item.Text.split("\n")[1].startswith("!"))
-                result["error_screenshot"]=smoke.capture_window(handle,args.output_dir/"tray-error.png")
-            finally:
-                tray.status_provider=real_status
-                tray._invoke(tray._refresh)
+            _exercise_quit_menu(window,tray,args,result,require,menu,handle)
         require("visible_ui_healthy",window.evaluate_js("document.querySelector('h1')?.textContent==='Tarefas' && document.title.includes('Coletor') && !document.querySelector('vite-error-overlay') && window.__trayQaErrors===0"))
         if args.scenario=="close":
-            real_status=tray.status_provider
-            tray.status_provider=lambda:{"active":True,"state":"ready"}
-            try:
-                tray._invoke(tray._form.Close)
-                wait(lambda:not inspect(tray)["window_visible"])
-                require("active_collection_close_hides",not tray._disposed and not window.native.IsDisposed)
-            finally:
-                tray.status_provider=real_status
-            menu(tray._open_item)
-            wait(lambda:inspect(tray)["window_visible"])
-            for status, check in (({'active': False, 'state': 'connect'}, 'inactive_close_hides'), (None, 'unknown_status_close_hides')):
-                tray.status_provider=lambda value=status: value
-                tray._invoke(tray._refresh)
-                tray._invoke(tray._form.Close)
-                wait(lambda:not inspect(tray)["window_visible"])
-                require(check, not tray._disposed and not window.native.IsDisposed)
-                before=inspect(tray)["frame_updates"]
-                time.sleep(3.1)
-                after=inspect(tray)
-                require("hidden_native_motion_continues", after["registered"] and after["timer"] and after["frame_updates"] > before)
-                menu(tray._open_item)
-                wait(lambda:inspect(tray)["window_visible"])
-                require("same_window_after_repeated_show_hide",inspect(tray)["handle"]==handle)
-            tray.status_provider=real_status
+            _exercise_close_hides(window,tray,require,menu,handle)
         result["status"]="passed"
     except Exception as error:
         result["status"]="failed"
@@ -228,9 +246,7 @@ def exercise(window,args,result):
     finally:
         gate.set()
         smoke.write_json(args.worker_output,result)
-        if not tray._disposed:
-            menu(tray._quit_item)  # Explicit exit, unlike the window's X.
-        if not window.native.IsDisposed: window.destroy()
+        _quit_explicitly(window,tray,menu)
 
 def worker(args):
     if sys.stdin.readline()!="RUN\n": return 2
@@ -254,7 +270,8 @@ def worker(args):
         result["checks"]["window_closed"]=True
         required=REQUIRED_CHECKS | (EXTENDED_CHECKS if args.scenario=="quit" else CLOSE_CHECKS)
         if not all(result["checks"].get(n) is True for n in required): result["status"]="failed"
-    except BaseException as error:
+    # Any exit, even an interrupt, must still leave this worker's report.
+    except BaseException as error:  # NOSONAR
         result["status"]="failed";result.setdefault("failure",str(error) if isinstance(error,smoke.SmokeFailure) else "tray_worker_failed")
         result["error_type"]=type(error).__name__
     smoke.write_json(args.worker_output,result)
@@ -263,6 +280,29 @@ def worker(args):
     result["threads_at_return"]=[{"name":t.name,"daemon":t.daemon} for t in threading.enumerate()]
     smoke.write_json(args.worker_output,result)
     return 0 if result["status"]=="passed" else 1
+
+def _run_scenario(args,program,root,isolated,scenario,report):
+    output=root/(scenario+".json");job=smoke.WindowsJob();process=None
+    try:
+        command=[str(program/"python.exe"),"-I",str(Path(__file__).resolve()),"--package-root",str(args.package_root),
+                 "--output-dir",str(args.output_dir),"--worker","--worker-output",str(output),
+                 "--settings-directory",str(isolated),"--scenario",scenario]
+        process=subprocess.Popen(command,cwd=root,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        job.assign(process.pid)
+        timed_out=False
+        try: process.communicate(input=b"RUN\n",timeout=args.timeout)
+        except subprocess.TimeoutExpired: timed_out=True
+        finally:
+            cleanup=job.finish(grace=0 if process.poll() is None else 5);process.wait(timeout=10)
+            report["cleanup"]["verified"] &= cleanup["verified"]
+            report["cleanup"]["remaining_processes"] += cleanup["remaining_processes"]
+        result=json.loads(output.read_text(encoding="utf-8")) if output.is_file() else {"status":"failed"}
+        result["cleanup"]=cleanup;report["workers"].append(result)
+        if timed_out: smoke.fail("tray_native_timeout")
+        if process.returncode!=0 or result["status"]!="passed": smoke.fail("tray_scenario_failed")
+    finally:
+        job.close()
+        if process is not None and process.poll() is None: process.kill();process.wait(timeout=10)
 
 def orchestrator(args):
     report={"test":"portable_windows_tray","status":"failed","synthetic_data_only":True,"window_test":True,
@@ -275,34 +315,15 @@ def orchestrator(args):
         with tempfile.TemporaryDirectory(prefix="coletor-tray-test-") as temporary:
             root=Path(temporary); isolated=root/"ColetorFrequenciaSmecel"
             for scenario in SCENARIOS:
-                output=root/(scenario+".json");job=smoke.WindowsJob();process=None
-                try:
-                    command=[str(program/"python.exe"),"-I",str(Path(__file__).resolve()),"--package-root",str(args.package_root),
-                             "--output-dir",str(args.output_dir),"--worker","--worker-output",str(output),
-                             "--settings-directory",str(isolated),"--scenario",scenario]
-                    process=subprocess.Popen(command,cwd=root,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-                    job.assign(process.pid)
-                    timed_out=False
-                    try: process.communicate(input=b"RUN\n",timeout=args.timeout)
-                    except subprocess.TimeoutExpired: timed_out=True
-                    finally:
-                        cleanup=job.finish(grace=0 if process.poll() is None else 5);process.wait(timeout=10)
-                        report["cleanup"]["verified"] &= cleanup["verified"]
-                        report["cleanup"]["remaining_processes"] += cleanup["remaining_processes"]
-                    result=json.loads(output.read_text(encoding="utf-8")) if output.is_file() else {"status":"failed"}
-                    result["cleanup"]=cleanup;report["workers"].append(result)
-                    if timed_out: smoke.fail("tray_native_timeout")
-                    if process.returncode!=0 or result["status"]!="passed": smoke.fail("tray_scenario_failed")
-                finally:
-                    job.close()
-                    if process is not None and process.poll() is None: process.kill();process.wait(timeout=10)
+                _run_scenario(args,program,root,isolated,scenario,report)
             # The tray flows change no preference; a settings file appears only if one is saved.
             settings_file=isolated/"settings.json"
             if settings_file.is_file() and set(json.loads(settings_file.read_text(encoding="utf-8")))!={"schemaVersion","schedule","theme","fox"}:
                 smoke.fail("unexpected_persistent_data")
             report["only_nonsecret_settings_retained"]=True
             if report["cleanup"]["verified"]:report["status"]="passed"
-    except BaseException as error:
+    # Any exit, even an interrupt, must still leave the evidence file.
+    except BaseException as error:  # NOSONAR
         report["failure"]=str(error) if isinstance(error,smoke.SmokeFailure) else "tray_orchestrator_failed"
         report["error_type"]=type(error).__name__
     smoke.write_json(args.output_dir/"windows-tray-smoke.json",report)
