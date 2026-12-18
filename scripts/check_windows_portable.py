@@ -120,7 +120,8 @@ def write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
+    # CI test script; the path is this workflow's own argument, not outside input.
+    temporary.replace(path)  # NOSONAR
 
 
 def numeric_version(value: object) -> str | None:

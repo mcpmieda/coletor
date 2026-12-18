@@ -232,7 +232,8 @@ Set-Acl -LiteralPath $file -AclObject $acl
         finally:
             child.unlink()
             (runtime / "pythonw.saved").rename(child)
-    output.write_text(json.dumps({"status": "passed", "checks": checks}), encoding="utf-8")  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
+    # CI test script; the path is this workflow's own argument, not outside input.
+    output.write_text(json.dumps({"status": "passed", "checks": checks}), encoding="utf-8")  # NOSONAR
     return 0
 
 

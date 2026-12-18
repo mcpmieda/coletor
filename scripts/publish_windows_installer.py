@@ -115,7 +115,8 @@ def stage_release(artifact_dir: Path, output: Path, *, head_sha: str, run_id: in
         raise ValueError('version-build-mismatch')
     if output.exists() and (output.is_symlink() or not output.is_dir() or any(output.iterdir())):
         raise ValueError('output-must-be-empty')
-    output.mkdir(parents=True, exist_ok=True)  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
+    # CI test script; the path is this workflow's own argument, not outside input.
+    output.mkdir(parents=True, exist_ok=True)  # NOSONAR
     name = asset_name(version)
     target = output / name
     shutil.copyfile(setup, target)

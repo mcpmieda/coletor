@@ -189,7 +189,8 @@ def worker(args):
         checks['window_closed'] = True
     except BaseException:
         report['status'] = 'failed'
-    args.output.write_text(json.dumps(report), encoding='utf-8')  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
+    # CI test script; the path is this workflow's own argument, not outside input.
+    args.output.write_text(json.dumps(report), encoding='utf-8')  # NOSONAR
     return 0 if report['status'] == 'passed' else 1
 
 

@@ -128,7 +128,7 @@ jobs:
         run: python scripts/generate_fixture.py
       - name: Install browser test dependencies
         run: |
-          python -m pip install --only-binary :all: -r requirements-test.txt
+          python -m pip install --only-binary :all: --require-hashes -r requirements-test.txt
           python -m playwright install --with-deps chromium
       - name: Synthetic UI smoke test
         run: |

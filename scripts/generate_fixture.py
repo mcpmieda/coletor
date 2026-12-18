@@ -13,7 +13,8 @@ def main():
     parser.add_argument("--year", type=int, default=2026)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(build_fixture(year=args.year), encoding="utf-8")  # NOSONAR: CI test script; the path is this workflow's own argument, not outside input
+    # CI test script; the path is this workflow's own argument, not outside input.
+    args.output.write_text(build_fixture(year=args.year), encoding="utf-8")  # NOSONAR
     print("Synthetic fixture generated. No real student data was used.")
 
 if __name__ == "__main__":
