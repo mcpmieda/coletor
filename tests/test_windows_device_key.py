@@ -104,8 +104,9 @@ class WindowsDeviceKeyTests(unittest.TestCase):
 
     def test_missing_key_does_not_silently_replace_or_authorize_device(self):
         crypto = FakeCrypto()
+        key = WindowsDeviceKey(crypto=crypto)
         with self.assertRaises(DeviceKeyError):
-            WindowsDeviceKey(crypto=crypto).load()
+            key.load()
         self.assertFalse(crypto.exists)
         self.assertFalse(any(call[0] == 'create' for call in crypto.calls))
 
@@ -117,8 +118,9 @@ class WindowsDeviceKeyTests(unittest.TestCase):
             crypto = FakeCrypto()
             crypto.exists = True
             crypto.properties[name] = value
+            key = WindowsDeviceKey(crypto=crypto)
             with self.subTest(name=name), self.assertRaises(DeviceKeyError):
-                WindowsDeviceKey(crypto=crypto).load()
+                key.load()
             self.assertTrue(crypto.exists)
             self.assertFalse(any(call[0] == 'delete' for call in crypto.calls))
 
@@ -128,8 +130,9 @@ class WindowsDeviceKeyTests(unittest.TestCase):
                 self.calls.append(('provider', name))
                 raise RuntimeError('TPM unavailable')
         crypto = Unavailable()
+        key = WindowsDeviceKey(crypto=crypto)
         with self.assertRaises(DeviceKeyError):
-            WindowsDeviceKey(crypto=crypto).create(activation_authorized=True)
+            key.create(activation_authorized=True)
         self.assertEqual(crypto.calls, [('provider', TPM_PROVIDER)])
         self.assertNotIn(('provider', SOFTWARE_PROVIDER), crypto.calls)
 
@@ -161,8 +164,9 @@ class WindowsDeviceKeyTests(unittest.TestCase):
     def test_existing_key_is_never_overwritten_on_creation_failure(self):
         crypto = FakeCrypto()
         crypto.exists = True
+        key = WindowsDeviceKey(crypto=crypto)
         with self.assertRaises(DeviceKeyError):
-            WindowsDeviceKey(crypto=crypto).create(activation_authorized=True)
+            key.create(activation_authorized=True)
         self.assertTrue(crypto.exists)
         self.assertFalse(any(call[0] == 'delete' for call in crypto.calls))
 
@@ -171,8 +175,9 @@ class WindowsDeviceKeyTests(unittest.TestCase):
             def public_blob(self, key):
                 return struct.pack('<II', 0x314B4345, 32) + bytes(range(64))
         crypto = WrongBlob()
+        key = WindowsDeviceKey(crypto=crypto)
         with self.assertRaises(DeviceKeyError):
-            WindowsDeviceKey(crypto=crypto).create(activation_authorized=True)
+            key.create(activation_authorized=True)
         self.assertFalse(crypto.exists)
 
 

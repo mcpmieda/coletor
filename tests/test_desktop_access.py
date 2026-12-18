@@ -134,7 +134,7 @@ class DesktopAccessTests(unittest.TestCase):
             self.assertEqual(storage.queue(),[])
             self.assertEqual(storage._memory['credential']['password'],'SECRET')
             access.logout.assert_not_called()
-            self.assertEqual(api.get_local_recovery_status()['pending'],False)
+            self.assertIs(api.get_local_recovery_status()['pending'],False)
             self.assertEqual(api.open_institutional_login(),{'ok':True})
             api._confirm_local_discard.assert_called_once()
 
@@ -151,7 +151,7 @@ class DesktopAccessTests(unittest.TestCase):
             api._confirm_local_discard=Mock(return_value=True)
             self.assertEqual(api.discard_local_pending_collection(),
                              {'ok':True,'discarded':True})
-            self.assertEqual(api.get_local_recovery_status()['pending'],False)
+            self.assertIs(api.get_local_recovery_status()['pending'],False)
             api._confirm_local_discard.assert_called_once()
 
     def test_temporary_outage_or_valid_authorization_never_permits_local_discard(self):
