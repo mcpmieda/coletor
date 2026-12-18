@@ -1,6 +1,7 @@
 """Local Chromium smoke test. Uses synthetic data only, without external sites."""
 import json
 import os
+import tempfile
 from pathlib import Path
 import threading
 from playwright.sync_api import expect, sync_playwright
@@ -11,7 +12,7 @@ thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
 url = f'http://127.0.0.1:{server.server_address[1]}'
 root = Path(__file__).resolve().parents[1]
-out = Path(os.environ.get('QA_OUTPUT', '/tmp/smecel-qa'))
+out = Path(os.environ.get('QA_OUTPUT') or tempfile.mkdtemp(prefix='smecel-qa-'))
 out.mkdir(parents=True, exist_ok=True)
 errors = []
 atlas_requests = []

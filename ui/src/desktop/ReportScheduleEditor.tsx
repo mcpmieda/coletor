@@ -5,6 +5,7 @@ import type { HistoryEntry, ReportSchedule } from '../collector';
 import { call, type Status } from './bridge';
 import { notify } from './foxSay';
 import { DAY_LETTERS, DAY_NAMES, MAX_EVERY_MINUTES, editorDay, serverDay } from './periods';
+import { byNumber } from '../order';
 import { DEFAULT_REPORT, REPORT_MIN_EVERY, frequencyMinutes, reportClash, reportMinutes, reportProblem, reportTimes } from './reportPlan';
 import { NumberInput, Section, SwitchRow, TimeInput, TimeValidationContext, useIncompleteTimes } from './ui';
 
@@ -56,7 +57,7 @@ export default function ReportScheduleEditor({ status, history, onClose, onSaved
           </div>
           <div className="flex flex-col gap-2"><span className="text-sm">Dias</span>
             <ToggleButtonGroup size="sm" selectionMode="multiple" selectedKeys={editorDays.map(String)} className="flex flex-wrap"
-              onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort().map(serverDay) })}>
+              onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort(byNumber).map(serverDay) })}>
               {DAY_LETTERS.map((day, i) => <ToggleButton key={i} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
             </ToggleButtonGroup></div>
           {draft.enabled && !problem && <p className="text-xs text-muted">{times.length} leitura(s) por dia: {times.join(', ')}.</p>}

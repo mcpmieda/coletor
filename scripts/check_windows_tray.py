@@ -228,8 +228,7 @@ def exercise(window,args,result):
         gate.set()
         smoke.write_json(args.worker_output,result)
         if not tray._disposed:
-            if args.scenario=="quit": menu(tray._quit_item)
-            else: menu(tray._quit_item)  # Explicit exit, unlike the window's X.
+            menu(tray._quit_item)  # Explicit exit, unlike the window's X.
         if not window.native.IsDisposed: window.destroy()
 
 def worker(args):

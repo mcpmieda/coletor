@@ -1,4 +1,5 @@
 import preset from './schedule-presets.json';
+import { byText } from './order';
 
 export const SCHEDULE_KEY = 'coletor-smecel.schedule-preview.v1';
 export const DAYS = ['Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado', 'Domingo'];
@@ -30,7 +31,7 @@ export function parseTimes(text: string): string[] {
   const times = text.split(',').map(t => t.trim());
   if (times.length > 48 || times.some(t => !TIME.test(t))) return fail('Use horários de 00:00 a 23:59, separados por vírgulas.');
   if (new Set(times).size !== times.length) return fail('Remova os horários repetidos no mesmo dia e turno.');
-  return times.sort();
+  return times.sort(byText);
 }
 export function validateSchedule(value: unknown): SchoolSchedule {
   if (!value || typeof value !== 'object') return fail('Não foi possível ler os horários.');
@@ -52,7 +53,7 @@ export function validateSchedule(value: unknown): SchoolSchedule {
     if (r.selected && !r.times.length) return fail(`${label}: inclua ao menos um horário de coleta.`);
     if (r.reconciliation && r.times.includes(r.reconciliation)) return fail(`${label}: a conferência final não pode repetir um horário de coleta.`);
     if (r.reconciliation && r.times.some(t => t >= r.reconciliation)) return fail(`${label}: a conferência final deve ficar depois das coletas.`);
-    return { weekday: r.weekday, shift: r.shift, selected: r.selected, times: [...r.times].sort(), reconciliation: r.reconciliation };
+    return { weekday: r.weekday, shift: r.shift, selected: r.selected, times: [...r.times].sort(byText), reconciliation: r.reconciliation };
   });
   // Reconstruct only the allowed fields. Never retain arbitrary imported data.
   return { schemaVersion: 1, scope: 'school', storageMode: 'local-preview', localRevision: c.localRevision, sharedRevision: null, timezone: c.timezone, rules };

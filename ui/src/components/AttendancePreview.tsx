@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@heroui/react';
 import { SelectField, StatusChip } from '../ui';
 import { STATE_LABELS, type Preview } from '../types';
+import { byText } from '../order';
 const PAGE_SIZE = 24;
 export default function AttendancePreview({ preview }: { preview: Preview }) {
   const { snapshot } = preview;
@@ -10,7 +11,7 @@ export default function AttendancePreview({ preview }: { preview: Preview }) {
   const [month, setMonth] = useState('all');
   const [page, setPage] = useState(0);
   const names = useMemo(() => new Map(snapshot.students.map(s => [s.source_student_ref, s.display_name])), [snapshot]);
-  const months = useMemo(() => Array.from(new Set(snapshot.records.map(r => r.date.slice(0, 7)))).sort(), [snapshot]);
+  const months = useMemo(() => Array.from(new Set(snapshot.records.map(r => r.date.slice(0, 7)))).sort(byText), [snapshot]);
   const rows = useMemo(() => snapshot.records.filter(r => (student === 'all' || r.source_student_ref === student) && (month === 'all' || r.date.startsWith(month))), [snapshot, student, month]);
   const visible = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));

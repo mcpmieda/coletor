@@ -277,7 +277,8 @@ class WindowsFormsTray:
         if self._disposed: return False
         result = []
         self._invoke(lambda: result.append(bool(self._registration_field.GetValue(self._notify))))
-        return bool(result and result[0])
+        # _invoke fills result on the UI thread before returning.
+        return bool(result and result[0])  # NOSONAR
 
     def _closing(self, sender, event):
         from System.Windows.Forms import CloseReason
