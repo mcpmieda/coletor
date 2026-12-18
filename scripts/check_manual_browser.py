@@ -18,7 +18,8 @@ CHECKS = ["external_edge", "no_privileged_bridge", "exact_scope", "password_form
           'diary_read_without_opening']
 
 
-async def wait_for_popup_shutdown(context, timeout=5.0):
+# The deadline answers False instead of raising, and callers and tests pass timeout=.
+async def wait_for_popup_shutdown(context, timeout=5.0):  # NOSONAR
     """Allow Playwright's asynchronous popup/page events to close an aborted popup.
 
     Check for the entire bounded window, not at one arbitrary 300 ms instant.
