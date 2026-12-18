@@ -17,6 +17,7 @@ PALETTES = {
 GLYPHS = {"open": "", "hide": "", "sync": "", "pause": "", "play": "", "power": "",
           "bell": "", "folder": ""}
 ITEM_HEIGHT, HEADER_HEIGHT, SEPARATOR_HEIGHT, WIDTH = 40, 58, 11, 300
+TEXT_FONT, ICON_FONT, FALLBACK_ICON_FONT = "Segoe UI", "Segoe Fluent Icons", "Segoe MDL2 Assets"
 
 
 def windows_is_dark():
@@ -40,9 +41,9 @@ class FoxMenu:
         from System.Windows.Forms import Padding, ToolStripRenderMode
         self.menu = menu
         self.set_theme(theme)
-        self.fonts = {"text": Font("Segoe UI", 9.75), "title": Font("Segoe UI", 9.75, FontStyle.Bold),
-                      "small": Font("Segoe UI", 8.25), "icon": Font("Segoe Fluent Icons", 11.0)}
-        if self.fonts["icon"].Name != "Segoe Fluent Icons": self.fonts["icon"] = Font("Segoe MDL2 Assets", 11.0)
+        self.fonts = {"text": Font(TEXT_FONT, 9.75), "title": Font(TEXT_FONT, 9.75, FontStyle.Bold),
+                      "small": Font(TEXT_FONT, 8.25), "icon": Font(ICON_FONT, 11.0)}
+        if self.fonts["icon"].Name != ICON_FONT: self.fonts["icon"] = Font(FALLBACK_ICON_FONT, 11.0)
         # Professional base renderer: our Paint covers each item, and unlike
         # System it draws no blue selection line between items.
         menu.RenderMode = ToolStripRenderMode.Professional
@@ -96,8 +97,8 @@ class FoxMenu:
     def _paint_item(self, item, event, kind, icon):
         # Every GDI+ object is released at once (no reliance on finalizers):
         # the menu repaints on each hover.
-        from System.Drawing import Color, Rectangle, RectangleF, SolidBrush, StringAlignment, StringFormat
-        from System.Drawing.Drawing2D import GraphicsPath, SmoothingMode
+        from System.Drawing import Rectangle, RectangleF, SolidBrush, StringAlignment, StringFormat
+        from System.Drawing.Drawing2D import SmoothingMode
         from System.Drawing.Text import TextRenderingHint
         g, w, h, s = event.Graphics, item.Width, item.Height, self.s
         g.SmoothingMode = SmoothingMode.AntiAlias
@@ -111,35 +112,58 @@ class FoxMenu:
                 g.FillRectangle(brush(self.c["line"]), Rectangle(int(12 * s), h // 2, w - int(24 * s), max(1, int(s))))
                 return
             if kind == "header":
-                title, _, status = item.Text.partition("\n")
-                ok = not status.startswith("!")
-                g.DrawString(title, self.fonts["title"], brush(self.c["text"]), 14.0 * s, 8.0 * s)
-                g.FillEllipse(brush(self.c["ok"] if ok else self.c["danger"]), Rectangle(int(16 * s), int(34 * s), int(7 * s), int(7 * s)))
-                g.DrawString(status.lstrip("!"), self.fonts["small"], brush(self.c["muted"]), 27.0 * s, 29.0 * s)
+                self._paint_header(g, item, brush)
                 return
             if item.Selected and item.Enabled:
-                path, r, d = GraphicsPath(), Rectangle(int(5 * s), 1, w - int(10 * s), h - 2), int(14 * s)
-                others.append(path)
-                path.AddArc(r.X, r.Y, d, d, 180, 90); path.AddArc(r.Right - d, r.Y, d, d, 270, 90)
-                path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); path.AddArc(r.X, r.Bottom - d, d, d, 90, 90)
-                path.CloseFigure()
-                g.FillPath(brush(self.c["hover"]), path)
+                self._paint_hover(g, w, h, brush, others)
             danger = kind == "danger"
             centre = StringFormat(); centre.Alignment = StringAlignment.Center; centre.LineAlignment = StringAlignment.Center
             middle = StringFormat(); middle.LineAlignment = StringAlignment.Center
             others += [centre, middle]
-            icon_colour = self.c["danger"] if danger else (self.c["accent"] if item.Enabled else self.c["muted"])
-            text_colour = self.c["danger"] if danger else (self.c["text"] if item.Enabled else self.c["muted"])
+            icon_colour, text_colour = self._item_colours(danger, item.Enabled)
             g.DrawString(GLYPHS.get(icon, ""), self.fonts["icon"], brush(icon_colour), RectangleF(10.0 * s, 0.0, 28.0 * s, float(h)), centre)
             g.DrawString(item.Text, self.fonts["text"], brush(text_colour), RectangleF(44.0 * s, 0.0, float(w) - 50.0 * s, float(h)), middle)
             if kind == "toggle":
-                # Switch like the Atualizador's: a pill on the right with a white knob.
-                tw, th = int(40 * s), int(22 * s)
-                tx, ty = w - tw - int(14 * s), (h - th) // 2
-                pill = GraphicsPath(); others.append(pill)
-                pill.AddArc(tx, ty, th, th, 90, 180); pill.AddArc(tx + tw - th, ty, th, th, 270, 180); pill.CloseFigure()
-                g.FillPath(brush(self.c["accent"] if item.Checked else self.c["line"]), pill)
-                knob = int(16 * s); kx = tx + tw - knob - int(3 * s) if item.Checked else tx + int(3 * s)
-                g.FillEllipse(brush(self.c["bg"] if not item.Checked else Color.White), Rectangle(kx, ty + (th - knob) // 2, knob, knob))
+                self._paint_switch(g, item, w, h, brush, others)
         finally:
             self._release(*brushes, *others)
+
+    def _paint_header(self, g, item, brush):
+        from System.Drawing import Rectangle
+        s = self.s
+        title, _, status = item.Text.partition("\n")
+        ok = not status.startswith("!")
+        g.DrawString(title, self.fonts["title"], brush(self.c["text"]), 14.0 * s, 8.0 * s)
+        g.FillEllipse(brush(self.c["ok"] if ok else self.c["danger"]), Rectangle(int(16 * s), int(34 * s), int(7 * s), int(7 * s)))
+        g.DrawString(status.lstrip("!"), self.fonts["small"], brush(self.c["muted"]), 27.0 * s, 29.0 * s)
+
+    def _paint_hover(self, g, w, h, brush, others):
+        """Rounded highlight behind a selected item; its path goes into others to be released."""
+        from System.Drawing import Rectangle
+        from System.Drawing.Drawing2D import GraphicsPath
+        s = self.s
+        path, r, d = GraphicsPath(), Rectangle(int(5 * s), 1, w - int(10 * s), h - 2), int(14 * s)
+        others.append(path)
+        path.AddArc(r.X, r.Y, d, d, 180, 90); path.AddArc(r.Right - d, r.Y, d, d, 270, 90)
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); path.AddArc(r.X, r.Bottom - d, d, d, 90, 90)
+        path.CloseFigure()
+        g.FillPath(brush(self.c["hover"]), path)
+
+    def _item_colours(self, danger, enabled):
+        """(icon, text) colours of an item."""
+        if danger: return self.c["danger"], self.c["danger"]
+        if enabled: return self.c["accent"], self.c["text"]
+        return self.c["muted"], self.c["muted"]
+
+    def _paint_switch(self, g, item, w, h, brush, others):
+        # Switch like the Atualizador's: a pill on the right with a white knob.
+        from System.Drawing import Color, Rectangle
+        from System.Drawing.Drawing2D import GraphicsPath
+        s = self.s
+        tw, th = int(40 * s), int(22 * s)
+        tx, ty = w - tw - int(14 * s), (h - th) // 2
+        pill = GraphicsPath(); others.append(pill)
+        pill.AddArc(tx, ty, th, th, 90, 180); pill.AddArc(tx + tw - th, ty, th, th, 270, 180); pill.CloseFigure()
+        g.FillPath(brush(self.c["accent"] if item.Checked else self.c["line"]), pill)
+        knob = int(16 * s); kx = tx + tw - knob - int(3 * s) if item.Checked else tx + int(3 * s)
+        g.FillEllipse(brush(self.c["bg"] if not item.Checked else Color.White), Rectangle(kx, ty + (th - knob) // 2, knob, knob))

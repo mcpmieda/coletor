@@ -15,6 +15,9 @@ KEY_NAME = "Ecossistema.ColetorFrequencia.Device.v1"
 TPM_PROVIDER = "Microsoft Platform Crypto Provider"
 SOFTWARE_PROVIDER = "Microsoft Software Key Storage Provider"
 SILENT = 0x40
+# CNG key property names (NCRYPT_EXPORT_POLICY_PROPERTY, NCRYPT_KEY_USAGE_PROPERTY).
+EXPORT_POLICY = "Export Policy"
+KEY_USAGE = "Key Usage"
 
 
 class DeviceKeyError(Exception):
@@ -122,10 +125,10 @@ class WindowsDeviceKey:
         if self._key is None:
             raise DeviceKeyError()
         properties = {name: self._crypto.property(self._key, name)
-                      for name in ('Export Policy', 'Length', 'Key Usage', 'Algorithm Group')}
-        if (properties['Export Policy'] != struct.pack('<I', 0)
+                      for name in (EXPORT_POLICY, 'Length', KEY_USAGE, 'Algorithm Group')}
+        if (properties[EXPORT_POLICY] != struct.pack('<I', 0)
                 or properties['Length'] != struct.pack('<I', 256)
-                or properties['Key Usage'] != struct.pack('<I', 2)
+                or properties[KEY_USAGE] != struct.pack('<I', 2)
                 or properties['Algorithm Group'].decode('utf-16-le').rstrip('\0') != 'ECDSA'):
             raise DeviceKeyError('DEVICE_KEY_POLICY_MISMATCH')
 
@@ -136,8 +139,8 @@ class WindowsDeviceKey:
         try:
             self._prepare()
             self._key = self._crypto.create(self._provider)
-            self._crypto.set_dword(self._key, 'Export Policy', 0)
-            self._crypto.set_dword(self._key, 'Key Usage', 2)
+            self._crypto.set_dword(self._key, EXPORT_POLICY, 0)
+            self._crypto.set_dword(self._key, KEY_USAGE, 2)
             self._crypto.finalize(self._key)
             self._validate()
             return self.public_jwk()
