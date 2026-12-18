@@ -65,6 +65,34 @@ def matches_list(url, year):
     return parts.path == LIST_PATH and not parts.fragment and parse_qsl(parts.query, keep_blank_values=True) in ([], [("ano", str(year))])
 
 
+def _row_class_id(row, year):
+    """The Smecel class id (ct) of one row's only class link."""
+    if type(row) is not dict or type(row.get("links")) is not list or len(row["links"]) != 1:
+        raise ValueError("Uma linha da lista não corresponde à estrutura reconhecida.")
+    href = row["links"][0]
+    if not isinstance(href, str):
+        raise ValueError("Link de turma não reconhecido.")
+    link = urlsplit(urljoin(list_url(year), href))
+    query = parse_qsl(link.query, keep_blank_values=True)
+    # The link carries ct alone, or (since 10/2026) ct plus this list's ano.
+    if (link.scheme != "https" or link.netloc != "www.smecel.com.br" or link.path != CLASS_LINK_PATH
+            or link.fragment or not query or query[0][0] != "ct"
+            or query[1:] not in ([], [("ano", str(year))])
+            or not re.fullmatch(r"[1-9]\d{0,9}", query[0][1], re.ASCII)):
+        raise ValueError("Link de turma não reconhecido; nenhum link de alunos foi aberto.")
+    return query[0][1]
+
+
+def _row_labels(row):
+    labels = {}
+    for field in ("name", "stage", "matrix", "shift"):
+        text = row.get(field)
+        if type(text) is not str or not text.strip() or len(text) > 240:
+            raise ValueError("Metadados de turma incompletos.")
+        labels[field] = " ".join(text.split())
+    return labels
+
+
 def catalog_from_observation(value, year):
     if (type(value) is not dict or not matches_list(value.get("url"), year) or value.get("password_form")
             or value.get("recognized_table") is not True or value.get("search_present") is not True
@@ -78,30 +106,12 @@ def catalog_from_observation(value, year):
         raise ValueError("A lista está vazia ou fora do limite. Nenhuma seleção salva foi apagada.")
     classes, seen, ordinals = [], set(), []
     for row in rows:
-        if type(row) is not dict or type(row.get("links")) is not list or len(row["links"]) != 1:
-            raise ValueError("Uma linha da lista não corresponde à estrutura reconhecida.")
-        href = row["links"][0]
-        if not isinstance(href, str):
-            raise ValueError("Link de turma não reconhecido.")
-        link = urlsplit(urljoin(list_url(year), href))
-        query = parse_qsl(link.query, keep_blank_values=True)
-        # The link carries ct alone, or (since 10/2026) ct plus this list's ano.
-        if (link.scheme != "https" or link.netloc != "www.smecel.com.br" or link.path != CLASS_LINK_PATH
-                or link.fragment or not query or query[0][0] != "ct"
-                or query[1:] not in ([], [("ano", str(year))])
-                or not re.fullmatch(r"[1-9][0-9]{0,9}", query[0][1])):
-            raise ValueError("Link de turma não reconhecido; nenhum link de alunos foi aberto.")
-        key = query[0][1]
+        key = _row_class_id(row, year)
         if key in seen:
             raise ValueError("Código de turma duplicado na listagem.")
         seen.add(key)
-        labels = {}
-        for field in ("name", "stage", "matrix", "shift"):
-            text = row.get(field)
-            if type(text) is not str or not text.strip() or len(text) > 240:
-                raise ValueError("Metadados de turma incompletos.")
-            labels[field] = " ".join(text.split())
-        if not re.fullmatch(r"[1-9][0-9]{0,3}", str(row.get("ordinal", ""))):
+        labels = _row_labels(row)
+        if not re.fullmatch(r"[1-9]\d{0,3}", str(row.get("ordinal", "")), re.ASCII):
             raise ValueError("Ordem da listagem não reconhecida.")
         ordinals.append(int(row["ordinal"]))
         if row.get("visible") is True:

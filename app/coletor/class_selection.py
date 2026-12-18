@@ -31,7 +31,7 @@ def validate_scope(scope):
 
 def validate_ids(ids):
     if (type(ids) is not list or len(ids) > MAX_CLASSES
-            or any(type(value) is not str or not re.fullmatch(r"[1-9][0-9]{0,9}", value) for value in ids)
+            or any(type(value) is not str or not re.fullmatch(r"[1-9]\d{0,9}", value, re.ASCII) for value in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError("Invalid selected classes")
     return sorted(ids, key=int)
@@ -98,7 +98,7 @@ class ClassSelectionStore:
                 seen.add(key)
                 profiles.append({"scope": clean["scope"], "selected_class_ids": clean["selected_class_ids"]})
             return {"schemaVersion": 2, "localRevision": data["localRevision"], "profiles": profiles}, ""
-        except (ValueError, TypeError, UnicodeError, RecursionError):
+        except (ValueError, TypeError, RecursionError):
             return None, NOTICE
 
     def read(self, scope=None):

@@ -32,7 +32,7 @@ STUDENT_PATH = "/sistema/escola/ocorrencias_aluno.php"
 MAX_STUDENTS = 5000
 MAX_INCIDENTS = 500
 MAX_DESCRIPTION = 8000
-SMECEL_ID = re.compile(r"[1-9][0-9]{0,11}")
+SMECEL_ID = re.compile(r"[1-9]\d{0,11}", re.ASCII)
 MAX_NOTICES = 50
 # The Smecel shows an empty date as the Unix epoch in its own time zone (31/12/1969, seen on
 # 05/11/2026 as a suspension's end): the same as the blank it means, with a notice.
@@ -134,7 +134,9 @@ def _leave(period, days):
     None, never guessed; a leave with nothing at all is no leave. A part shown as 31/12/1969 is a
     blank too: (leave, True) says so, for the notice."""
     reason = "período de afastamento não reconhecido"
-    match = re.fullmatch(r"(\S*) ?até ?(\S*)", period) if isinstance(period, str) else None
+    # Each part holds only what a date can (digits and "/"): a part with anything else is refused
+    # by _date with this same reason anyway, and the regular expression never backtracks.
+    match = re.fullmatch(r"([\d/]*) ?até ?([\d/]*)", period) if isinstance(period, str) else None
     if not match or not isinstance(days, str) or not re.fullmatch(r"\d{0,3}", days):
         raise RecordSkipped(reason)
     shown_blank = match[1] in EMPTY_DATES or match[2] in EMPTY_DATES
@@ -165,17 +167,8 @@ def _record(record, year):
              "leave": leave, "description": description}, BLANK_LEAVE if shown_blank else None)
 
 
-def incidents_from_observation(value, year):
-    """{'complete': bool, 'students': [{'sourceStudentId', 'name', 'classLabels', 'incidents'}],
-    'notices': [{'name', 'classLabel', 'incident', 'reason', 'sent'}]} (sent: the incident went)."""
-    if (type(value) is not dict or "error" in value or not matches_list(value.get("url"), year)
-            or value.get("password_form") or value.get("context_organization") is not True
-            or value.get("context_school") is not True or value.get("year_selected") != str(year)):
-        raise ValueError(f"As ocorrências não correspondem ao ano e à escola reconhecidos ({ORGANIZATION} / {SCHOOL}).")
-    rows, observed = value.get("rows"), value.get("students")
-    if type(rows) is not list or type(observed) is not dict or type(value.get("total")) is not int:
-        raise ValueError("A lista de ocorrências não corresponde à estrutura reconhecida.")
-    complete = not value.get("failed_pages") and not value.get("failed_students") and len(rows) == value["total"]
+def _listed_students(rows, year):
+    """({student: incident count}, {student: name}, {student: class label}) of the list's rows."""
     counts, names, classes = {}, {}, {}
     for row in rows:
         if (type(row) is not dict or not isinstance(row.get("name"), str) or type(row.get("count")) is not int
@@ -189,51 +182,84 @@ def incidents_from_observation(value, year):
         counts[student] = max(counts.get(student, 0), row["count"])
         names.setdefault(student, row["name"])
         classes.setdefault(student, row["class_label"])
-    students, notices, noticed = [], [], set()
+    return counts, names, classes
 
-    def notice(student, raw, reason, sent):
+
+class _Notices:
+    """The reading's notices: one per student, incident and reason."""
+
+    def __init__(self, names, classes):
+        self._names, self._classes = names, classes
+        self._noticed = set()
+        self.items = []
+
+    def add(self, student, raw, reason, sent):
         number = raw.get("id") if type(raw) is dict and isinstance(raw.get("id"), str) and SMECEL_ID.fullmatch(raw["id"]) else None
-        if (student, number, reason) in noticed:
+        if (student, number, reason) in self._noticed:
             return  # The same incident under a second enrolment of the student.
-        noticed.add((student, number, reason))
-        notices.append({"name": names.get(student, ""), "classLabel": classes.get(student, ""),
-                        "incident": number, "reason": reason, "sent": sent})
+        self._noticed.add((student, number, reason))
+        self.items.append({"name": self._names.get(student, ""), "classLabel": self._classes.get(student, ""),
+                           "incident": number, "reason": reason, "sent": sent})
 
+
+def _student_incidents(page, year, student, notices):
+    """({Smecel id: incident} of one student's page, whether any of its incidents was left out)."""
+    if type(page) is not dict or type(page.get("records")) is not list or type(page.get("enrolments")) is not list:
+        raise ValueError("A página de ocorrências do aluno não corresponde à estrutura reconhecida.")
+    incidents, unreadable, conflicting = {}, False, set()
+    for raw in page["records"]:
+        try:
+            record, warning = _record(raw, year)
+        except RecordSkipped as skipped:
+            unreadable = True
+            notices.add(student, raw, f"{skipped}; não enviada", False)
+            continue
+        if record is None:
+            unreadable = True
+            continue
+        number = record["sourceIncidentId"]
+        if number in conflicting:
+            continue
+        if incidents.setdefault(number, record) != record:
+            # The same id with two different contents is never merged silently: neither goes.
+            del incidents[number]
+            conflicting.add(number)
+            unreadable = True
+            notices.add(student, raw, "a mesma ocorrência aparece com conteúdos diferentes; não enviada", False)
+            continue
+        if warning:
+            notices.add(student, raw, warning, True)
+    return incidents, unreadable
+
+
+def _year_labels(enrolments, year):
+    return sorted({e["label"] for e in enrolments
+                   if type(e) is dict and e.get("year") == str(year) and isinstance(e.get("label"), str) and e["label"]})
+
+
+def incidents_from_observation(value, year):
+    """{'complete': bool, 'students': [{'sourceStudentId', 'name', 'classLabels', 'incidents'}],
+    'notices': [{'name', 'classLabel', 'incident', 'reason', 'sent'}]} (sent: the incident went)."""
+    if (type(value) is not dict or "error" in value or not matches_list(value.get("url"), year)
+            or value.get("password_form") or value.get("context_organization") is not True
+            or value.get("context_school") is not True or value.get("year_selected") != str(year)):
+        raise ValueError(f"As ocorrências não correspondem ao ano e à escola reconhecidos ({ORGANIZATION} / {SCHOOL}).")
+    rows, observed = value.get("rows"), value.get("students")
+    if type(rows) is not list or type(observed) is not dict or type(value.get("total")) is not int:
+        raise ValueError("A lista de ocorrências não corresponde à estrutura reconhecida.")
+    complete = not value.get("failed_pages") and not value.get("failed_students") and len(rows) == value["total"]
+    counts, names, classes = _listed_students(rows, year)
+    students, notices = [], _Notices(names, classes)
     for href, page in observed.items():
         student = _student_id(href, year)
-        if type(page) is not dict or type(page.get("records")) is not list or type(page.get("enrolments")) is not list:
-            raise ValueError("A página de ocorrências do aluno não corresponde à estrutura reconhecida.")
-        incidents, unreadable, conflicting = {}, False, set()
-        for raw in page["records"]:
-            try:
-                record, warning = _record(raw, year)
-            except RecordSkipped as skipped:
-                unreadable = True
-                notice(student, raw, f"{skipped}; não enviada", False)
-                continue
-            if record is None:
-                unreadable = True
-                continue
-            number = record["sourceIncidentId"]
-            if number in conflicting:
-                continue
-            if incidents.setdefault(number, record) != record:
-                # The same id with two different contents is never merged silently: neither goes.
-                del incidents[number]
-                conflicting.add(number)
-                unreadable = True
-                notice(student, raw, "a mesma ocorrência aparece com conteúdos diferentes; não enviada", False)
-                continue
-            if warning:
-                notice(student, raw, warning, True)
+        incidents, unreadable = _student_incidents(page, year, student, notices)
         if unreadable or len(incidents) != counts.get(student) or len(incidents) > MAX_INCIDENTS:
             complete = False
-        labels = sorted({e["label"] for e in page["enrolments"]
-                         if type(e) is dict and e.get("year") == str(year) and isinstance(e.get("label"), str) and e["label"]})
+        labels = _year_labels(page["enrolments"], year)
         if incidents and 1 <= len(names.get(student, "")) <= 300:
             students.append({"sourceStudentId": student, "name": names[student], "classLabels": labels,
                              "incidents": sorted(incidents.values(), key=lambda i: int(i["sourceIncidentId"]))[:MAX_INCIDENTS]})
     if len(students) > MAX_STUDENTS:
         raise ValueError("Ocorrências acima do limite.")
     return {"complete": complete and len(students) == len(counts), "students": students,
-            "notices": notices[:MAX_NOTICES]}
+            "notices": notices.items[:MAX_NOTICES]}

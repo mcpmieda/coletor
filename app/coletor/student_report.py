@@ -206,6 +206,14 @@ def _cell(cell, strings):
 
 def read_workbook(data):
     """[(sheet row number, {title: value})] of the export's only sheet."""
+    strings, sheet = _sheet_and_strings(data)
+    rows = _sheet_cells(sheet, strings)
+    columns = _title_columns(rows.pop(1, {}))
+    return [(number, {columns[c]: v for c, v in cells.items() if c in columns}) for number, cells in sorted(rows.items())]
+
+
+def _sheet_and_strings(data):
+    """(shared strings, sheet XML) of the export's only sheet."""
     if not isinstance(data, bytes) or not data or len(data) > MAX_XLSX_BYTES:
         raise ValueError("Relatório vazio ou fora do limite permitido.")
     try:
@@ -228,6 +236,11 @@ def read_workbook(data):
         sheet = _xml(archive, "xl/worksheets/sheet1.xml")
         if sheet is None:
             raise ValueError("Relatório vazio.")
+    return strings, sheet
+
+
+def _sheet_cells(sheet, strings):
+    """{row number: {column index: value}} of every cell of the sheet."""
     rows = {}
     for row in sheet.iterfind("m:sheetData/m:row", NS):
         for cell in row.findall("m:c", NS):
@@ -235,7 +248,11 @@ def read_workbook(data):
             if column > 300 or number > MAX_ROWS + 1:
                 raise ValueError("Dimensões do relatório fora do limite permitido.")
             rows.setdefault(number, {})[column] = _cell(cell, strings)
-    titles = rows.pop(1, {})
+    return rows
+
+
+def _title_columns(titles):
+    """{column index: report field} from the title row; every title known, once, and none missing."""
     columns = {}
     for column, title in titles.items():
         field = HEADERS.get(_plain(title)) if isinstance(title, str) else None
@@ -246,7 +263,7 @@ def read_workbook(data):
     missing = sorted(title for title, field in HEADERS.items() if field not in columns.values())
     if missing:
         raise ValueError("Colunas ausentes no relatório: " + ", ".join(missing) + ".")
-    return [(number, {columns[c]: v for c, v in cells.items() if c in columns}) for number, cells in sorted(rows.items())]
+    return columns
 
 
 def _text(value):
@@ -278,8 +295,8 @@ def _only_digits(value):
     or a text with letters or digits of another script ("ISENTO", "1.2E+10", "não tem", "１２３") is
     no document or phone number: the Ecossistema takes 0-9 only."""
     text = "" if isinstance(value, float) else _plain_text(value) or ""
-    digits = re.sub(r"[^0-9]", "", text)
-    return digits if len(digits) <= MAX_DIGITS and not re.search(r"[^\W_]", re.sub(r"[0-9]", "", text)) else ""
+    digits = re.sub(r"\D", "", text, flags=re.ASCII)
+    return digits if len(digits) <= MAX_DIGITS and not re.search(r"[^\W_]", re.sub(r"\d", "", text, flags=re.ASCII)) else ""
 
 
 def _padded(value, size):
@@ -352,7 +369,7 @@ def report_from_observation(value, year):
             or value.get("context_school") is not True):
         raise ValueError(f"O relatório não corresponde à escola reconhecida ({ORGANIZATION} / {SCHOOL}).")
     school = value.get("school")
-    if (type(school) is not dict or not re.fullmatch(r"[1-9][0-9]{0,9}", str(school.get("id", "")))
+    if (type(school) is not dict or not re.fullmatch(r"[1-9]\d{0,9}", str(school.get("id", "")), re.ASCII)
             or _plain(school.get("name")) != _plain(SCHOOL)):
         raise ValueError("A escola atual da sessão do Smecel não é a reconhecida.")
     if value.get("status") != 200 or "spreadsheetml" not in str(value.get("type")):
