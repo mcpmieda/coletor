@@ -79,8 +79,10 @@ class ClassScheduleTests(unittest.TestCase):
             'not free and empty': lambda v: block(v)['rows'][1][1].update(free=False),
         }
         for name, change in cases.items():
-            with self.subTest(name), self.assertRaises(ValueError):
-                schedule_from_observation(broken(change))
+            with self.subTest(name):
+                observation = broken(change)
+                with self.assertRaises(ValueError):
+                    schedule_from_observation(observation)
         for value in (None, [], 'grade', {'error': 'page_changed'}):
             with self.subTest(value), self.assertRaises(ValueError):
                 schedule_from_observation(value)

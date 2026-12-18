@@ -680,7 +680,8 @@ class RuntimeTests(unittest.TestCase):
 
     def test_settings_conflict_preserves_shared_schedule(self):
         before = copy.deepcopy(self.provider.shared_schedule)
-        with self.assertRaises(FrequencyError): self.runtime.save_settings(99, schedule())
+        value = schedule()
+        with self.assertRaises(FrequencyError): self.runtime.save_settings(99, value)
         self.assertEqual(self.provider.shared_schedule, before)
 
     def test_fenced_or_conflicting_run_does_not_stop_the_schedule(self):
@@ -1535,7 +1536,8 @@ class StorageTests(unittest.TestCase):
     def test_interprocess_lock_excludes_second_instance_and_releases(self):
         first = CollectorInstance(self.directory.name).acquire()
         try:
-            with self.assertRaises(RuntimeError): CollectorInstance(self.directory.name).acquire()
+            second = CollectorInstance(self.directory.name)
+            with self.assertRaises(RuntimeError): second.acquire()
         finally: first.close()
         CollectorInstance(self.directory.name).acquire().close()
 
