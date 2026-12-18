@@ -31,7 +31,7 @@ def failure_reason(error, fallback=None):
 
 
 def source_url(class_id, year):
-    if not isinstance(class_id, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", class_id):
+    if not isinstance(class_id, str) or not re.fullmatch(r"[1-9]\d{0,9}", class_id, re.ASCII):
         raise SessionError("Informe o código numérico da turma no Smecel.")
     if type(year) is not int or not 2000 <= year <= 2100:
         raise SessionError("Informe um ano entre 2000 e 2100.")
@@ -279,24 +279,7 @@ class ManualSession:
             except SessionError: raise SessionError('SOURCE_READ_FAILED', 'browser-closing') from None
             driver = None
         if driver is None:
-            saved = storage.load_session()
-            if saved is None and credential is None: raise SessionError('SOURCE_LOGIN_REQUIRED')
-            prepared = self.prepare_login(2026)
-            # Supply restored state before the isolated worker is started.
-            driver = self._new_driver(credential is not None)
-            if saved is not None: driver._storage_state = saved
-            with self._lock:
-                self._check(prepared['generation'], True, {'prepared'})
-                self._driver = driver
-                self._state = 'opening'
-            try:
-                driver.open(prepared['scope']['url'])
-                with self._lock:
-                    self._check(prepared['generation'], True, {'opening'})
-                    self._state = 'awaiting_user'
-            except Exception:
-                self._fail_current(prepared['generation'], driver)
-                raise SessionError('SOURCE_LOGIN_REQUIRED') from None
+            self._open_operational(storage, credential)
         elif state not in {'awaiting_user', 'list_ready', 'preview_ready'} or not scope or scope['year'] != 2026:
             raise SessionError('SOURCE_LOGIN_REQUIRED')
         try:
@@ -306,6 +289,27 @@ class ManualSession:
             if credential is None: raise
         self.sign_in(credential)
         return self.discover(self.status()['generation'], True)
+
+    def _open_operational(self, storage, credential):
+        """A new isolated Edge on the class list, with the remembered Smecel session if there is one."""
+        saved = storage.load_session()
+        if saved is None and credential is None: raise SessionError('SOURCE_LOGIN_REQUIRED')
+        prepared = self.prepare_login(2026)
+        # Supply restored state before the isolated worker is started.
+        driver = self._new_driver(credential is not None)
+        if saved is not None: driver._storage_state = saved
+        with self._lock:
+            self._check(prepared['generation'], True, {'prepared'})
+            self._driver = driver
+            self._state = 'opening'
+        try:
+            driver.open(prepared['scope']['url'])
+            with self._lock:
+                self._check(prepared['generation'], True, {'opening'})
+                self._state = 'awaiting_user'
+        except Exception:
+            self._fail_current(prepared['generation'], driver)
+            raise SessionError('SOURCE_LOGIN_REQUIRED') from None
 
     def operational_capture(self, class_id):
         generation = self.status()['generation']
