@@ -36,4 +36,4 @@ class MascotAssetTests(unittest.TestCase):
                     self.assertGreaterEqual(offset,6+16*count)
                     self.assertGreater(length,0)
                     self.assertLessEqual(offset+length,len(data))
-                self.assertTrue({(n,n) for n in (16,20,24,32,48)} <= sizes)
+                self.assertLessEqual({(n,n) for n in (16,20,24,32,48)}, sizes)

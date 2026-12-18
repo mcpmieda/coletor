@@ -669,8 +669,9 @@ class TransportTests(unittest.TestCase):
     def test_http_503_is_transient_and_not_a_revocation_receipt(self):
         for path in ('config', 'challenge', 'access'):
             connection = self.connection(status=503)
+            transport = OfficialTransport(connection=lambda: connection)
             with self.assertRaises(AccessDenied) as caught:
-                OfficialTransport(connection=lambda: connection).request(
+                transport.request(
                     'GET' if path == 'config' else 'POST', PREFIX+path,
                     None if path == 'config' else {'deviceId': DEVICE})
             self.assertEqual(caught.exception.code, 'ACCESS_UNAVAILABLE')
@@ -680,30 +681,35 @@ class TransportTests(unittest.TestCase):
                 (502, b'{"error":"Pairing unavailable"}', {}),
                 (403, b'{"error":"Pairing unavailable"}', {'Content-Type': 'text/html'})]:
             connection = self.connection(status=status, raw=raw, headers=headers)
+            transport = OfficialTransport(connection=lambda: connection)
             with self.subTest(status=status, headers=headers), self.assertRaises(AccessDenied) as caught:
-                OfficialTransport(connection=lambda: connection).request('POST', PREFIX+'pairings/poll', {})
+                transport.request('POST', PREFIX+'pairings/poll', {})
             self.assertEqual(caught.exception.code == 'PAIRING_RETIRED', status == 403 and not headers)
 
     def test_disabled_config_503_is_specific_but_generic_503_stays_transient(self):
         exact=compact({'error':'Collector access unavailable','code':'ACCESS_NOT_CONFIGURED'})
         connection=self.connection(status=503,raw=exact)
+        transport=OfficialTransport(connection=lambda:connection)
         with self.assertRaises(AccessDenied) as caught:
-            OfficialTransport(connection=lambda:connection).request('GET',PREFIX+'config')
+            transport.request('GET',PREFIX+'config')
         self.assertEqual(caught.exception.code,'ACCESS_NOT_CONFIGURED')
         for raw in [b'{}',b'<html>temporary outage</html>',
                     compact({'error':'anything','code':'ACCESS_NOT_CONFIGURED'})]:
             connection=self.connection(status=503,raw=raw)
+            transport=OfficialTransport(connection=lambda:connection)
             with self.assertRaises(AccessDenied) as denied:
-                OfficialTransport(connection=lambda:connection).request('GET',PREFIX+'config')
+                transport.request('GET',PREFIX+'config')
             self.assertEqual(denied.exception.code,'ACCESS_UNAVAILABLE')
 
     def test_bounds_response_and_rejects_compressed_non_json_and_foreign_paths(self):
         for raw, headers in [(b'x'*8193, {}), (b'{}', {'Content-Length': '999999'}),
                              (b'{}', {'Content-Encoding': 'gzip'}), (b'{}', {'Content-Type': 'text/html'})]:
             connection = self.connection(raw=raw, headers=headers)
+            transport = OfficialTransport(connection=lambda: connection)
             with self.assertRaises(AccessDenied):
-                OfficialTransport(connection=lambda: connection).request('GET', PREFIX+'config')
+                transport.request('GET', PREFIX+'config')
         connection = self.connection()
+        transport = OfficialTransport(connection=lambda: connection)
         with self.assertRaises(AccessDenied):
-            OfficialTransport(connection=lambda: connection).request('POST', '/auth/callback', {})
+            transport.request('POST', '/auth/callback', {})
         connection.request.assert_not_called()
