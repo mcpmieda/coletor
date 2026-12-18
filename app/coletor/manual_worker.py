@@ -379,17 +379,7 @@ class BrowserWorker:
             self._storage_state = None
             process, self._process = self._process, None
             if process is not None:
-                try:
-                    process.stdin.close()
-                except (OSError, ValueError):
-                    pass
-                # EOF cancels the in-flight browser task. Let the SDK close
-                # Edge and its mapped metrics/artifact files before using the
-                # Job Object fallback; killing it mid-close caused WinError 32.
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
+                _end_input(process)
             if self._job is not None:
                 try:
                     self.cleanup = self._job.finish(grace=1)
@@ -397,40 +387,302 @@ class BrowserWorker:
                     self._job.close()
                     self._job = None
             if process is not None:
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=3)
-                process.stdout.close()
+                _reap(process)
             if self._temporary is not None:
-                for attempt in range(9):
-                    try:
-                        self._temporary.cleanup()
-                        break
-                    except OSError as error:
-                        self._cleanup_errors.append(getattr(error, "winerror", None))
-                        self._temp_failed_path = getattr(error, "filename", None)
-                        # Windows can briefly return ERROR_ACCESS_DENIED (5)
-                        # as well as ERROR_SHARING_VIOLATION (32) while Edge's
-                        # closed process tree releases file-system handles.
-                        # Retry 5 only AFTER the owned Windows Job confirmed
-                        # zero surviving processes; do not change permissions,
-                        # bypass ACLs, remove outside paths or suppress errors.
-                        code = getattr(error, "winerror", None)
-                        finished = bool(self.cleanup and self.cleanup.get("verified"))
-                        if (code != 32 and not (code == 5 and finished)) or attempt == 8:
-                            raise
-                        time.sleep(0.05 * 2 ** attempt)
+                self._remove_temporary()
                 self._temporary = None
+
+    def _remove_temporary(self):
+        for attempt in range(9):
+            try:
+                self._temporary.cleanup()
+                return
+            except OSError as error:
+                self._cleanup_errors.append(getattr(error, "winerror", None))
+                self._temp_failed_path = getattr(error, "filename", None)
+                # Windows can briefly return ERROR_ACCESS_DENIED (5)
+                # as well as ERROR_SHARING_VIOLATION (32) while Edge's
+                # closed process tree releases file-system handles.
+                # Retry 5 only AFTER the owned Windows Job confirmed
+                # zero surviving processes; do not change permissions,
+                # bypass ACLs, remove outside paths or suppress errors.
+                code = getattr(error, "winerror", None)
+                finished = bool(self.cleanup and self.cleanup.get("verified"))
+                if (code != 32 and not (code == 5 and finished)) or attempt == 8:
+                    raise
+                time.sleep(0.05 * 2 ** attempt)
+
+
+def _end_input(process):
+    """End the worker's private pipe (EOF), then give it a moment to close Edge by itself."""
+    try:
+        process.stdin.close()
+    except (OSError, ValueError):
+        pass
+    # EOF cancels the in-flight browser task. Let the SDK close
+    # Edge and its mapped metrics/artifact files before using the
+    # Job Object fallback; killing it mid-close caused WinError 32.
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _reap(process):
+    """Wait for the worker to exit, killing it if it does not."""
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=3)
+    process.stdout.close()
+
+
+def _reply(payload):
+    encoded = json.dumps(payload, ensure_ascii=False)
+    if len(encoded.encode("utf-8")) > MAX_REQUEST_BYTES:
+        encoded = '{"error":"transport_limit"}'
+    print(encoded, flush=True)
+
+
+class _SourcePage:
+    """The isolated Edge page of one worker session: the page it loaded itself, the class lists
+    it validated, and the answer to each command of the private pipe."""
+
+    def __init__(self, page, context, params, listing_mode):
+        self.page, self.context = page, context
+        self.params, self.listing_mode = params, listing_mode
+        # Navigation ownership. Only a page this worker loaded itself,
+        # with no navigation since (user click, script redirect, login,
+        # history change), may be reused; anything else forgets both
+        # the loaded page and the validated list.
+        self.owned = {"url": None, "at": 0.0, "expected": None, "redirected_at": None}
+        self.catalogs = {}
+        page.on("framenavigated", self.navigated)
+
+    def forget(self):
+        self.owned["url"] = None
+        self.catalogs.clear()
+
+    def navigated(self, frame):
+        if frame is self.page.main_frame and frame.url != self.owned["expected"]:
+            self.forget()
+            self.owned["redirected_at"] = time.monotonic()
+
+    async def load(self, target):
+        owned = self.owned
+        owned["url"] = None
+        owned["expected"] = target
+        try:
+            await self.page.goto(target, wait_until="domcontentloaded")
+        finally:
+            owned["expected"] = None
+        if self.page.url == target:
+            owned["url"], owned["at"] = target, time.monotonic()
+
+    async def read_catalog(self, year):
+        from .class_catalog import list_url, matches_list, catalog_from_observation, CATALOG_JS
+        page, owned = self.page, self.owned
+        target = list_url(year)
+        if not (owned["url"] == target == page.url
+                and time.monotonic() - owned["at"] <= LIST_PAGE_REUSE_SECONDS):
+            await self.load(target)
+        before = page.url
+        if not matches_list(before, year):
+            raise ValueError("listing_changed")  # Login redirect: no rows will come.
+        try:
+            await page.wait_for_function(LIST_SETTLED_JS, timeout=LIST_SETTLE_MS)
+        except Exception:
+            pass  # Empty list: the observation below rejects it.
+        observation = await page.evaluate(CATALOG_JS)
+        if page.url != before or observation.get("url") != before:
+            raise ValueError("listing_changed")
+        catalog = catalog_from_observation(observation, year)
+        # The rendered page is consumed: a later read loads it again.
+        owned["url"] = None
+        self.catalogs[year] = (catalog, time.monotonic())
+        return catalog
+
+    async def validated_catalog(self, year):
+        cached = self.catalogs.get(year)
+        if cached is not None and time.monotonic() - cached[1] <= CATALOG_REUSE_SECONDS:
+            return cached[0]
+        return await self.read_catalog(year)
+
+    async def read_page(self, target, matches, read, unavailable):
+        """Another page of the class list's session (the operational one), read as
+        structured fields, never as HTML. `unavailable`: the page redirected (login)."""
+        if not self.listing_mode:
+            raise ValueError("outside_list")
+        await self.load(target)
+        page = self.page
+        before = page.url
+        if not matches(before):
+            payload = {"error": unavailable}
+        else:
+            payload = await read()
+            if page.url != before or payload.get("url", before) != before:
+                payload = {"error": "page_changed"}
+        self.owned["url"] = None  # The list is loaded again when needed.
+        _reply(payload)
+
+    async def read_schedule(self):
+        from .class_schedule import SCHEDULE_JS, SCHEDULE_LOAD_JS
+        # Each class's table arrives only once it is in view: bring every one in and
+        # wait; a page still loading is never read.
+        loaded = await self.page.evaluate(SCHEDULE_LOAD_JS)
+        if not isinstance(loaded, dict) or loaded.get("pending") != 0:
+            return {"error": "schedule_incomplete"}
+        return await self.page.evaluate(SCHEDULE_JS)
+
+    async def answer(self, command):
+        try:
+            await self._answer(command)
+        except Exception as error:
+            self.forget()
+            print(json.dumps({"error": failure_kind(error)}), flush=True)
+
+    async def _answer(self, command):
+        if command['command'] == 'state':
+            await self._send_state()
+            return
+        if command["command"] == "login":
+            await self._sign_in(command)
+            return
+        if command["command"] == "list":
+            payload = await self.read_catalog(command["year"])
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
+            return
+        year = command.get("year")
+        if command["command"] == "schedule":
+            from .class_schedule import grade_url, matches_grade
+            await self.read_page(grade_url(), matches_grade, self.read_schedule, "schedule_unavailable")
+            return
+        if command["command"] == "incidents":
+            from .class_incidents import INCIDENTS_JS, list_url as incidents_url, matches_list as matches_incidents
+            # The list's counts and each student's records.
+            await self.read_page(incidents_url(year), lambda url: matches_incidents(url, year),
+                                 lambda: self.page.evaluate(INCIDENTS_JS, year), "incidents_unavailable")
+            return
+        if command["command"] == "student-report":
+            from .student_report import REPORT_JS, export_query, form_url as report_url, matches_form as matches_report
+            # The export is fetched by the form page itself and comes back as bytes,
+            # never a file.
+            await self.read_page(report_url(year), lambda url: matches_report(url, year),
+                                 lambda: self.page.evaluate(REPORT_JS, {"year": year, "query": export_query()}),
+                                 "report_unavailable")
+            return
+        await self._capture(command)
+
+    async def _send_state(self):
+        state = await self.context.storage_state()
+        state = {'cookies': [c for c in state['cookies'] if c['domain'] in {'www.smecel.com.br', '.smecel.com.br', 'smecel.com.br'}],
+                 'origins': [o for o in state['origins'] if o['origin'] == 'https://www.smecel.com.br']}
+        encoded = json.dumps({'storage_state': state}, ensure_ascii=False)
+        if len(encoded.encode('utf-8')) > 1024 * 1024: raise ValueError('state_limit')
+        print(encoded, flush=True)
+
+    async def _sign_in(self, command):
+        redirected = self.owned["redirected_at"]
+        fresh_form = (self.page.url == LOGIN_URL and redirected is not None
+                      and time.monotonic() - redirected <= 30)
+        self.forget()
+        payload = await sign_in(self.page, str(command.get("email", "")), str(command.get("password", "")),
+                                reload=not fresh_form)
+        print(json.dumps(payload), flush=True)
+
+    async def _capture(self, command):
+        if self.listing_mode:
+            payload = await self._listed_diary(command)
+        else:
+            payload = await self._open_diary()
+        if len(payload.get("html", "").encode("utf-8")) > MAX_HTML_BYTES:
+            payload = {"error": "report_too_large"}
+        _reply(payload)
+
+    async def _listed_diary(self, command):
+        """A class's diary, read in the class list's session once that list still shows the class."""
+        from .manual_session import allowed_request, source_url
+        page = self.page
+        class_id, year = command.get("class_id"), command.get("year")
+        catalog = await self.validated_catalog(year)
+        if (catalog["scope"]["context_key"] != command.get("context_key")
+                or class_id not in {c["class_id"] for c in catalog["classes"]}):
+            raise ValueError("selected_class_unavailable")
+        # The diary is asked for from the page the worker is on (the list or
+        # another Smecel page it loaded itself), which stays where it is.
+        before = page.url
+        if not allowed_request(before):
+            raise ValueError("listing_changed")
+        target = source_url(class_id, year)
+        payload = await page.evaluate(DIARY_JS, target)
+        if page.url != before:
+            return {"error": "page_changed"}
+        if "error" not in payload and payload.get("url") != target:
+            # The answer came from another address: the Smecel session ended.
+            self.forget()
+            return {"url": "", "password_form": False, "html": ""}
+        return payload
+
+    async def _open_diary(self):
+        """The diary this session was opened on (no class list), as the window shows it."""
+        from .manual_session import matches_source
+        page = self.page
+        class_id, year = self.params.get("ct"), self.params.get("ano")
+        before = page.url
+        if not matches_source(before, class_id, year):
+            return {"url": "", "password_form": False, "html": ""}
+        payload = await page.evaluate(CAPTURE_JS)
+        if page.url != before or payload.get("url") != before:
+            return {"error": "page_changed"}
+        return payload
+
+
+def _read_line():
+    """The next line of the private pipe, read in a thread so the event loop keeps running."""
+    return asyncio.create_task(asyncio.to_thread(sys.stdin.readline, MAX_COMMAND_CHARS))
+
+
+def _next_command(line):
+    """The command on one line of the private pipe; None ends the session (EOF or another command)."""
+    if not line:
+        return None
+    command = json.loads(line)
+    if command.get("command") not in {"capture", "list", "state", "login", "schedule", "incidents", "student-report"}:
+        return None
+    return command
+
+
+async def _serve(source):
+    reader = _read_line()
+    capture = None
+    try:
+        while True:
+            pending = {task for task in (reader, capture) if task is not None}
+            ready, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            if capture is not None and capture in ready:
+                await capture
+                capture = None
+            if reader in ready:
+                command = _next_command(reader.result())
+                if command is None:
+                    break
+                if capture is not None:
+                    raise RuntimeError("overlapping_capture")
+                capture = asyncio.create_task(source.answer(command))
+                # Continue listening while capture runs: EOF must
+                # interrupt it immediately, rather than wait for it.
+                reader = _read_line()
+    finally:
+        if capture is not None:
+            capture.cancel()
+            await asyncio.gather(capture, return_exceptions=True)
+        reader.cancel()
 
 
 async def browser_session(initial):
-    from .manual_session import allowed_request, matches_source, source_url
-    from .class_catalog import list_url, matches_list, catalog_from_observation, CATALOG_JS
-    from .class_schedule import grade_url, matches_grade, SCHEDULE_JS, SCHEDULE_LOAD_JS
-    from .class_incidents import INCIDENTS_JS, list_url as incidents_url, matches_list as matches_incidents
-    from .student_report import REPORT_JS, export_query, form_url as report_url, matches_form as matches_report
+    from .manual_session import matches_source
+    from .class_catalog import matches_list
     from urllib.parse import parse_qsl, urlsplit
     from playwright.async_api import async_playwright
     url = initial.get("url", "")
@@ -449,195 +701,13 @@ async def browser_session(initial):
                 configure_page(page)
                 await verify_proxy(page, proxy)
                 await configure_context(context)
-                # Navigation ownership. Only a page this worker loaded itself,
-                # with no navigation since (user click, script redirect, login,
-                # history change), may be reused; anything else forgets both
-                # the loaded page and the validated list.
-                owned = {"url": None, "at": 0.0, "expected": None, "redirected_at": None}
-                catalogs = {}
-
-                def forget():
-                    owned["url"] = None
-                    catalogs.clear()
-
-                def navigated(frame):
-                    if frame is page.main_frame and frame.url != owned["expected"]:
-                        forget()
-                        owned["redirected_at"] = time.monotonic()
-                page.on("framenavigated", navigated)
-
-                async def load(target):
-                    owned["url"] = None
-                    owned["expected"] = target
-                    try:
-                        await page.goto(target, wait_until="domcontentloaded")
-                    finally:
-                        owned["expected"] = None
-                    if page.url == target:
-                        owned["url"], owned["at"] = target, time.monotonic()
-
+                source = _SourcePage(page, context, params, listing_mode)
                 try:
-                    await load(url)
+                    await source.load(url)
                 except Exception:
                     pass
                 print(json.dumps({"opened": True}), flush=True)
-                async def read_catalog(year):
-                    target = list_url(year)
-                    if not (owned["url"] == target == page.url
-                            and time.monotonic() - owned["at"] <= LIST_PAGE_REUSE_SECONDS):
-                        await load(target)
-                    before = page.url
-                    if not matches_list(before, year):
-                        raise ValueError("listing_changed")  # Login redirect: no rows will come.
-                    try:
-                        await page.wait_for_function(LIST_SETTLED_JS, timeout=LIST_SETTLE_MS)
-                    except Exception:
-                        pass  # Empty list: the observation below rejects it.
-                    observation = await page.evaluate(CATALOG_JS)
-                    if page.url != before or observation.get("url") != before:
-                        raise ValueError("listing_changed")
-                    catalog = catalog_from_observation(observation, year)
-                    # The rendered page is consumed: a later read loads it again.
-                    owned["url"] = None
-                    catalogs[year] = (catalog, time.monotonic())
-                    return catalog
-
-                async def validated_catalog(year):
-                    cached = catalogs.get(year)
-                    if cached is not None and time.monotonic() - cached[1] <= CATALOG_REUSE_SECONDS:
-                        return cached[0]
-                    return await read_catalog(year)
-
-                def reply(payload):
-                    encoded = json.dumps(payload, ensure_ascii=False)
-                    if len(encoded.encode("utf-8")) > MAX_REQUEST_BYTES:
-                        encoded = '{"error":"transport_limit"}'
-                    print(encoded, flush=True)
-
-                async def read_page(target, matches, read, unavailable):
-                    """Another page of the class list's session (the operational one), read as
-                    structured fields, never as HTML. `unavailable`: the page redirected (login)."""
-                    if not listing_mode:
-                        raise ValueError("outside_list")
-                    await load(target)
-                    before = page.url
-                    if not matches(before):
-                        payload = {"error": unavailable}
-                    else:
-                        payload = await read()
-                        if page.url != before or payload.get("url", before) != before:
-                            payload = {"error": "page_changed"}
-                    owned["url"] = None  # The list is loaded again when needed.
-                    reply(payload)
-
-                async def read_schedule():
-                    # Each class's table arrives only once it is in view: bring every one in and
-                    # wait; a page still loading is never read.
-                    loaded = await page.evaluate(SCHEDULE_LOAD_JS)
-                    if not isinstance(loaded, dict) or loaded.get("pending") != 0:
-                        return {"error": "schedule_incomplete"}
-                    return await page.evaluate(SCHEDULE_JS)
-
-                async def capture_reply(command):
-                    try:
-                        if command['command'] == 'state':
-                            state = await context.storage_state()
-                            state = {'cookies': [c for c in state['cookies'] if c['domain'] in {'www.smecel.com.br', '.smecel.com.br', 'smecel.com.br'}],
-                                     'origins': [o for o in state['origins'] if o['origin'] == 'https://www.smecel.com.br']}
-                            encoded = json.dumps({'storage_state': state}, ensure_ascii=False)
-                            if len(encoded.encode('utf-8')) > 1024 * 1024: raise ValueError('state_limit')
-                            print(encoded, flush=True)
-                            return
-                        if command["command"] == "login":
-                            redirected = owned["redirected_at"]
-                            fresh_form = (page.url == LOGIN_URL and redirected is not None
-                                          and time.monotonic() - redirected <= 30)
-                            forget()
-                            payload = await sign_in(page, str(command.get("email", "")), str(command.get("password", "")),
-                                                    reload=not fresh_form)
-                            print(json.dumps(payload), flush=True)
-                            return
-                        if command["command"] == "list":
-                            payload = await read_catalog(command["year"])
-                            print(json.dumps(payload, ensure_ascii=False), flush=True)
-                            return
-                        year = command.get("year")
-                        if command["command"] == "schedule":
-                            await read_page(grade_url(), matches_grade, read_schedule, "schedule_unavailable")
-                            return
-                        if command["command"] == "incidents":
-                            # The list's counts and each student's records.
-                            await read_page(incidents_url(year), lambda url: matches_incidents(url, year),
-                                            lambda: page.evaluate(INCIDENTS_JS, year), "incidents_unavailable")
-                            return
-                        if command["command"] == "student-report":
-                            # The export is fetched by the form page itself and comes back as bytes,
-                            # never a file.
-                            await read_page(report_url(year), lambda url: matches_report(url, year),
-                                            lambda: page.evaluate(REPORT_JS, {"year": year, "query": export_query()}),
-                                            "report_unavailable")
-                            return
-                        class_id, year = params.get("ct"), params.get("ano")
-                        if listing_mode:
-                            class_id, year = command.get("class_id"), command.get("year")
-                            catalog = await validated_catalog(year)
-                            if (catalog["scope"]["context_key"] != command.get("context_key")
-                                    or class_id not in {c["class_id"] for c in catalog["classes"]}):
-                                raise ValueError("selected_class_unavailable")
-                            # The diary is asked for from the page the worker is on (the list or
-                            # another Smecel page it loaded itself), which stays where it is.
-                            before = page.url
-                            if not allowed_request(before):
-                                raise ValueError("listing_changed")
-                            target = source_url(class_id, year)
-                            payload = await page.evaluate(DIARY_JS, target)
-                            if page.url != before:
-                                payload = {"error": "page_changed"}
-                            elif "error" not in payload and payload.get("url") != target:
-                                # The answer came from another address: the Smecel session ended.
-                                forget()
-                                payload = {"url": "", "password_form": False, "html": ""}
-                        else:
-                            before = page.url
-                            if not matches_source(before, class_id, year):
-                                payload = {"url": "", "password_form": False, "html": ""}
-                            else:
-                                payload = await page.evaluate(CAPTURE_JS)
-                                if page.url != before or payload.get("url") != before:
-                                    payload = {"error": "page_changed"}
-                        if len(payload.get("html", "").encode("utf-8")) > MAX_HTML_BYTES:
-                            payload = {"error": "report_too_large"}
-                        reply(payload)
-                    except Exception as error:
-                        forget()
-                        print(json.dumps({"error": failure_kind(error)}), flush=True)
-                reader = asyncio.create_task(asyncio.to_thread(sys.stdin.readline, MAX_COMMAND_CHARS))
-                capture = None
-                try:
-                    while True:
-                        pending = {reader} | ({capture} if capture is not None else set())
-                        ready, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                        if capture is not None and capture in ready:
-                            await capture
-                            capture = None
-                        if reader in ready:
-                            line = reader.result()
-                            if not line:
-                                break
-                            command = json.loads(line)
-                            if command.get("command") not in {"capture", "list", "state", "login", "schedule", "incidents", "student-report"}:
-                                break
-                            if capture is not None:
-                                raise RuntimeError("overlapping_capture")
-                            capture = asyncio.create_task(capture_reply(command))
-                            # Continue listening while capture runs: EOF must
-                            # interrupt it immediately, rather than wait for it.
-                            reader = asyncio.create_task(asyncio.to_thread(sys.stdin.readline, MAX_COMMAND_CHARS))
-                finally:
-                    if capture is not None:
-                        capture.cancel()
-                        await asyncio.gather(capture, return_exceptions=True)
-                    reader.cancel()
+                await _serve(source)
             finally:
                 await browser.close()
 

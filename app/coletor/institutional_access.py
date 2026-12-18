@@ -73,7 +73,7 @@ def validate_authorization(response, now, started=None):
         raise AccessDenied()
     try:
         body = json.loads(response.body, object_pairs_hook=unique)
-    except (ValueError, UnicodeError, RecursionError):
+    except (ValueError, RecursionError):
         raise AccessDenied("INVALID_ACCESS_RESPONSE") from None
     if (not isinstance(body, dict)
             or set(body) != {"contractVersion", "authenticated", "authorized", "capability",
@@ -173,33 +173,42 @@ class InstitutionalAccess:
         with self._lock:
             floor = self._flights_started + 1 if fresh else 0
         while True:
-            with self._lock:
-                flight, owner = self._flight, False
-                if flight is None:
-                    self._flights_started += 1
-                    flight = self._flight = _Flight(self._flights_started)
-                    owner = True
+            flight, owner = self._join_flight()
             if owner:
-                needs_cleanup = False
-                try:
-                    flight.proof = self._fetch()
-                except AccessDenied as error:
-                    flight.code = error.code
-                    needs_cleanup = self._fence(error.code)
-                finally:
-                    with self._lock:
-                        self._flight = None
-                    # Release joiners before cleanup: on_locked may wait for a
-                    # worker that is itself waiting on this verification.
-                    flight.done.set()
-                if needs_cleanup:
-                    self._cleanup()
+                self._fly(flight)
             else:
                 flight.done.wait()
             if flight.number >= floor:
                 if flight.code is not None:
                     raise AccessDenied(flight.code)
                 return flight.proof
+
+    def _join_flight(self):
+        """The verification in flight, or a new one that this caller owns (True)."""
+        with self._lock:
+            flight, owner = self._flight, False
+            if flight is None:
+                self._flights_started += 1
+                flight = self._flight = _Flight(self._flights_started)
+                owner = True
+        return flight, owner
+
+    def _fly(self, flight):
+        """The owner's provider request, answered to every caller of the flight."""
+        needs_cleanup = False
+        try:
+            flight.proof = self._fetch()
+        except AccessDenied as error:
+            flight.code = error.code
+            needs_cleanup = self._fence(error.code)
+        finally:
+            with self._lock:
+                self._flight = None
+            # Release joiners before cleanup: on_locked may wait for a
+            # worker that is itself waiting on this verification.
+            flight.done.set()
+        if needs_cleanup:
+            self._cleanup()
 
     def _reusable(self, generation, window=None):
         with self._lock:

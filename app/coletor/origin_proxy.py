@@ -55,6 +55,36 @@ async def verify_proxy(page, proxy):
         thread.join(2)
 
 
+def _connect_header(client):
+    """The request header, read byte by byte up to its blank line or past 8 KiB; None if the client left."""
+    header = bytearray()
+    while b"\r\n\r\n" not in header and len(header) <= 8192:
+        block = client.recv(1)
+        if not block:
+            return None
+        header.extend(block)
+    return header
+
+
+def _denied(header):
+    """Anything but a bounded CONNECT to the one allowed authority."""
+    first = bytes(header).split(b"\r\n", 1)[0].split(b" ")
+    return (len(header) > 8192 or len(first) != 3 or first[0] != b"CONNECT"
+            or first[1].lower() != AUTHORITY or first[2] not in (b"HTTP/1.0", b"HTTP/1.1"))
+
+
+def _relay(client, upstream):
+    """Copy bytes both ways until either side closes."""
+    while True:
+        readable, _, _ = select.select([client, upstream], [], [], 1)
+        for source in readable:
+            data = source.recv(65536)
+            if not data:
+                return
+            destination = upstream if source is client else client
+            destination.sendall(data)
+
+
 class OriginProxy:
     def __init__(self, dial=None):
         self._dial = dial or (lambda: socket.create_connection(("www.smecel.com.br", 443), timeout=10))
@@ -70,53 +100,44 @@ class OriginProxy:
 
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
-                if not owner._capacity.acquire(blocking=False):
-                    return
-                upstream = None
-                owner._track(self.request, True)
-                try:
-                    self.request.settimeout(10)
-                    header = bytearray()
-                    while b"\r\n\r\n" not in header and len(header) <= 8192:
-                        block = self.request.recv(1)
-                        if not block:
-                            return
-                        header.extend(block)
-                    first = bytes(header).split(b"\r\n", 1)[0].split(b" ")
-                    if (len(header) > 8192 or len(first) != 3 or first[0] != b"CONNECT"
-                            or first[1].lower() != AUTHORITY or first[2] not in (b"HTTP/1.0", b"HTTP/1.1")):
-                        with owner._lock:
-                            owner.denied_connections += 1
-                        self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        return
-                    # Denied destinations are never resolved or contacted, including
-                    # redirect destinations carrying a POST body or authorization.
-                    upstream = owner._dial()
-                    owner._track(upstream, True)
-                    with owner._lock:
-                        owner.allowed_connections += 1
-                    self.request.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                    self.request.settimeout(None)
-                    upstream.settimeout(None)
-                    while True:
-                        readable, _, _ = select.select([self.request, upstream], [], [], 1)
-                        for source in readable:
-                            data = source.recv(65536)
-                            if not data:
-                                return
-                            destination = upstream if source is self.request else self.request
-                            destination.sendall(data)
-                except (OSError, ValueError):
-                    pass
-                finally:
-                    if upstream is not None:
-                        owner._track(upstream, False)
-                        upstream.close()
-                    owner._track(self.request, False)
-                    owner._capacity.release()
+                owner._handle(self.request)
 
         self._server = Server(("127.0.0.1", 0), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+
+    def _handle(self, client):
+        if not self._capacity.acquire(blocking=False):
+            return
+        upstream = None
+        self._track(client, True)
+        try:
+            client.settimeout(10)
+            header = _connect_header(client)
+            if header is None:
+                return
+            if _denied(header):
+                with self._lock:
+                    self.denied_connections += 1
+                client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+            # Denied destinations are never resolved or contacted, including
+            # redirect destinations carrying a POST body or authorization.
+            upstream = self._dial()
+            self._track(upstream, True)
+            with self._lock:
+                self.allowed_connections += 1
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            client.settimeout(None)
+            upstream.settimeout(None)
+            _relay(client, upstream)
+        except (OSError, ValueError):
+            pass
+        finally:
+            if upstream is not None:
+                self._track(upstream, False)
+                upstream.close()
+            self._track(client, False)
+            self._capacity.release()
 
     def _track(self, connection, add):
         with self._lock:

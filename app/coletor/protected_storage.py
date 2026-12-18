@@ -35,7 +35,9 @@ USER_PURPOSES = frozenset({'consent', 'credential'})
 USER_SCOPE = 'windows-user'  # Never a device binding: those are "<uuid>:<generation>".
 # What this computer last sent, one file per class diary and one for the school's weekly grid
 # (owner decision 22/10/2026). Only a comparison aid: lost or unreadable means "send in full".
-COPY_PURPOSE = re.compile(r'copy:(?:frequency-[1-9][0-9]{0,9}|schedule|student-report)')
+COPY_PREFIX = 'copy:'
+COPY_PURPOSE = re.compile(r'copy:(?:frequency-[1-9]\d{0,9}|schedule|student-report)', re.ASCII)
+QUEUE_FILE = 'queue.dpapi'
 MAX_COPY_BYTES = 32 * 1024 * 1024
 # The only source a saved session may hold: no other cookie or origin can bring a second identity.
 SESSION_DOMAINS = frozenset({'www.smecel.com.br', '.smecel.com.br', 'smecel.com.br'})
@@ -100,6 +102,23 @@ class Dpapi:
 
     def protect(self, value, entropy): return self._crypt(value, entropy)
     def unprotect(self, value, entropy): return self._crypt(value, entropy, True)
+
+
+def _malformed_queue(rows):
+    """Not a bounded list of batches, each with its creation time and payload."""
+    return (not isinstance(rows,list) or len(rows)>MAX_QUEUE_ITEMS
+            or any(not isinstance(v,dict) or type(v.get('createdAt')) not in {int,float}
+                   or not isinstance(v.get('payload'),dict) for v in rows))
+
+
+def _queue_summary(rows, on_disk):
+    """Count and dates of a readable queue; rows is None when no queue was read."""
+    values=rows or []
+    dates=[v['createdAt'] for v in values]
+    return {'pending':bool(values) or on_disk and rows is None,
+            'count':len(values) if rows is not None else None,
+            'oldest':min(dates) if dates else None,
+            'newest':max(dates) if dates else None,'unreadable':False}
 
 
 class ProtectedStorage:
@@ -214,7 +233,7 @@ class ProtectedStorage:
     @staticmethod
     def _limit(purpose):
         if purpose == 'session': return MAX_SESSION_BYTES
-        if purpose.startswith('copy:'): return MAX_COPY_BYTES
+        if purpose.startswith(COPY_PREFIX): return MAX_COPY_BYTES
         return MAX_QUEUE_BYTES if purpose == 'queue' else MAX_SMALL_BYTES
 
     def _write(self, purpose, value):
@@ -308,7 +327,7 @@ class ProtectedStorage:
         with self._lock:
             self._purge_quarantine(older_than=RETENTION_SECONDS)
             self.restored += self._reintegrate_quarantine()
-            path = self.directory / 'queue.dpapi'
+            path = self.directory / QUEUE_FILE
             if self._binding is None or 'queue' in self._memory or not path.exists() or path.is_symlink():
                 self._unreadable_since = None
                 return False
@@ -345,22 +364,26 @@ class ProtectedStorage:
         if self._binding is None: return 0
         restored = 0
         for item in self._quarantine_files():
-            try: rows = self._read('queue', path=item)
-            except (StorageError, OSError): continue
-            if not isinstance(rows, list): continue
-            try:
-                current = self._read('queue') or []
-            except StorageError:
-                continue  # The live queue itself is unreadable: retry later.
-            known = {v['payload'].get('requestId') for v in current}
-            back = [v for v in rows if isinstance(v, dict) and isinstance(v.get('payload'), dict)
-                    and v['payload'].get('requestId') not in known]
-            if len(current) + len(back) > MAX_QUEUE_ITEMS: continue
-            if back: self._write('queue', [*current, *back])
-            try: item.unlink()
-            except OSError: continue
-            restored += len(back)
+            restored += self._reintegrate(item)
         return restored
+
+    def _reintegrate(self, item):
+        """How many batches of this set-aside queue went back to the queue; 0 while it stays aside."""
+        try: rows = self._read('queue', path=item)
+        except (StorageError, OSError): return 0
+        if not isinstance(rows, list): return 0
+        try:
+            current = self._read('queue') or []
+        except StorageError:
+            return 0  # The live queue itself is unreadable: retry later.
+        known = {v['payload'].get('requestId') for v in current}
+        back = [v for v in rows if isinstance(v, dict) and isinstance(v.get('payload'), dict)
+                and v['payload'].get('requestId') not in known]
+        if len(current) + len(back) > MAX_QUEUE_ITEMS: return 0
+        if back: self._write('queue', [*current, *back])
+        try: item.unlink()
+        except OSError: return 0
+        return len(back)
 
     def _purge_quarantine(self, older_than=None):
         """Retention (7 days, like the queue) or an explicit decision (clear,
@@ -383,7 +406,7 @@ class ProtectedStorage:
         An unreadable queue is treated as present until native confirmation.
         """
         with self._lock:
-            path=self.directory/'queue.dpapi'
+            path=self.directory/QUEUE_FILE
             if self.directory.is_symlink(): raise StorageError()
             if path.is_symlink(): raise StorageError()
             on_disk=path.exists()
@@ -394,19 +417,12 @@ class ProtectedStorage:
                 return {'pending':True,'count':None,'oldest':None,'newest':None,'unreadable':True,'bound':False}
             try:
                 rows=self._read('queue')
-                if rows is not None and (not isinstance(rows,list) or len(rows)>MAX_QUEUE_ITEMS
-                    or any(not isinstance(v,dict) or type(v.get('createdAt')) not in {int,float}
-                           or not isinstance(v.get('payload'),dict) for v in rows)):
+                if rows is not None and _malformed_queue(rows):
                     raise StorageError()
             except StorageError:
                 if not on_disk and 'queue' not in self._memory: raise
                 return {'pending':True,'count':None,'oldest':None,'newest':None,'unreadable':True}
-            values=rows or []
-            dates=[v['createdAt'] for v in values]
-            return {'pending':bool(values) or on_disk and rows is None,
-                    'count':len(values) if rows is not None else None,
-                    'oldest':min(dates) if dates else None,
-                    'newest':max(dates) if dates else None,'unreadable':False}
+            return _queue_summary(rows, on_disk)
 
     def discard_confirmed_local_queue(self):
         """Explicit native-confirmed recovery; remove ONLY this collector's queue.
@@ -415,7 +431,7 @@ class ProtectedStorage:
         Neither session nor credentials nor another app's files are touched.
         """
         with self._lock:
-            path=self.directory/'queue.dpapi'
+            path=self.directory/QUEUE_FILE
             if self.directory.is_symlink() or path.is_symlink(): raise StorageError()
             # Unlink is atomic on Windows; a deletion error must not be reported
             # as success. Keep other protected purposes intact.
@@ -443,7 +459,7 @@ class ProtectedStorage:
                 # unreadable (without old generation entropy) encrypted empty
                 # queue that blocks a fresh safe-removal process. Unlink is
                 # atomic and failures propagate; never remove nonempty queues.
-                path = self.directory / 'queue.dpapi'
+                path = self.directory / QUEUE_FILE
                 if self.directory.is_symlink() or path.is_symlink(): raise StorageError()
                 path.unlink(missing_ok=True)
                 self._memory.pop('queue', None)
@@ -452,7 +468,7 @@ class ProtectedStorage:
         """The last copy saved under this name, or None when there is none or it cannot be read
         (formatted or restored computer, cleared data, another Windows user or device generation):
         the caller then sends in full and saves a new one."""
-        purpose = 'copy:' + name
+        purpose = COPY_PREFIX + name
         if not COPY_PURPOSE.fullmatch(purpose): raise StorageError()
         with self._lock:
             try: value = self._read(purpose)
@@ -462,7 +478,7 @@ class ProtectedStorage:
     def save_copy(self, name, value):
         """Replace the copy with the data just confirmed by the server. Memory only when the operator
         did not allow persistence; too large raises PROTECTED_STORAGE_LIMIT."""
-        purpose = 'copy:' + name
+        purpose = COPY_PREFIX + name
         if not COPY_PURPOSE.fullmatch(purpose) or not isinstance(value, dict): raise StorageError()
         with self._lock: self._write(purpose, value)
 
@@ -522,7 +538,7 @@ class ProtectedStorage:
         for purpose in purposes:
             self._memory.pop(purpose, None)
             (self.directory / (purpose + '.dpapi')).unlink(missing_ok=True)
-        for name in [n for n in self._memory if n.startswith('copy:')]: del self._memory[name]
+        for name in [n for n in self._memory if n.startswith(COPY_PREFIX)]: del self._memory[name]
         try: copies = [p for p in self.directory.glob('copy-*.dpapi') if not p.is_symlink()]
         except OSError: copies = []
         for item in copies: item.unlink(missing_ok=True)
