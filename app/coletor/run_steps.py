@@ -77,11 +77,15 @@ class RunSteps:
         observed = datetime.fromtimestamp(now, timezone.utc).isoformat()
         version = hashlib.sha256(canonical_frequency({'academicYear': ACADEMIC_YEAR, 'observedAt': observed,
                                                       'grids': hashes})).hexdigest()
-        self._hold_lease(epoch)
-        payload = {'operation': 'schedule-collect', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()),
-                   'fencingToken': self._lease['fencingToken'], 'sourceVersion': SHA256_PREFIX + version,
-                   'observedAt': observed, 'classes': items}
-        reply = self._committed(self._request(payload), payload)
+        try:
+            self._hold_lease(epoch)
+            payload = {'operation': 'schedule-collect', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()),
+                       'fencingToken': self._lease['fencingToken'], 'sourceVersion': SHA256_PREFIX + version,
+                       'observedAt': observed, 'classes': items}
+            reply = self._committed(self._request(payload), payload)
+        except Exception:
+            self._schedule_read_at = None  # A grid that did not arrive is tried at the next run, not in an hour.
+            raise
         changed = [c for c in reply.get('classes') or [] if isinstance(c, dict) and c.get('changed') is True]
         self._save_copy('schedule', {'hashes': hashes, 'sentOn': today})
         self._history.record('schedule-sent', sent=len(changed))

@@ -145,6 +145,15 @@ ACTION_TIMEOUT_MS = 15000
 # (the login page, three actions, the page after the form).
 START_SECONDS = 20
 OPEN_ANSWER_SECONDS = START_SECONDS + PAGE_TIMEOUT_MS // 1000 + ANSWER_MARGIN_SECONDS
+# The read of a page besides the diaries ends by itself, in the worker, before the answer's own
+# limit: past that limit the worker is closed with its browser and everything it read. Fixed, from
+# what each takes at this school with room for a slow Smecel: the grid waits for every class's
+# table, the incidents are some 170 student pages (15 s on a good day), the report is one export.
+SCHEDULE_READ_SECONDS, INCIDENTS_READ_SECONDS, REPORT_READ_SECONDS = 50, 140, 80
+READ_GRACE_SECONDS = 5  # For the incidents' script to hand over what it read by its own limit.
+def _answer_seconds(read):
+    """How long the answer to a page read is waited for: its load, the read and the margin."""
+    return PAGE_TIMEOUT_MS // 1000 + read + ANSWER_MARGIN_SECONDS
 LOGIN_ANSWER_SECONDS = (2 * PAGE_TIMEOUT_MS + 3 * ACTION_TIMEOUT_MS) // 1000 + ANSWER_MARGIN_SECONDS
 # A class's diary of the list's session, read without opening it: the same request (same origin,
 # same session), its text parsed by the browser into a document that runs no script, loads nothing
@@ -342,17 +351,17 @@ class BrowserWorker:
         # The school's weekly grid (owner decision 22/10/2026): one page, every class.
         # Loading the page, bringing every class into view and waiting for its table takes longer
         # than a capture (up to 30 s of waiting on top of the page itself).
-        return self._rpc({"command": "schedule"}, timeout=90)
+        return self._rpc({"command": "schedule"}, timeout=_answer_seconds(SCHEDULE_READ_SECONDS))
 
     def incidents(self, year):
         # The school year's incidents (owner decision 29/10/2026): the list's pages, then every
         # student's page, about 15 s for 170 students; the margin covers a slow Smecel.
-        return self._rpc({"command": "incidents", "year": year}, timeout=180)
+        return self._rpc({"command": "incidents", "year": year}, timeout=_answer_seconds(INCIDENTS_READ_SECONDS))
 
     def student_report(self, year):
         # The Smecel's "Relatório de alunos" (owner decision 29/10/2026): its export link, read in
         # memory; the Smecel takes a few seconds to build it for the whole school.
-        return self._rpc({"command": "student-report", "year": year}, timeout=120)
+        return self._rpc({"command": "student-report", "year": year}, timeout=_answer_seconds(REPORT_READ_SECONDS))
 
     def login(self, email, password):
         # Same private pipe as captures; the reply carries only a boolean.
@@ -500,16 +509,17 @@ class _SourcePage:
             return cached[0]
         return await self.read_catalog(year)
 
-    async def read_page(self, target, matches, read, unavailable):
+    async def read_page(self, target, matches, read, unavailable, seconds=PAGE_TIMEOUT_MS // 1000):
         """Another page of the class list's session (the operational one), read as
-        structured fields, never as HTML. `unavailable`: the page redirected (login)."""
+        structured fields, never as HTML. `unavailable`: the page redirected (login).
+        `seconds`: the read's own limit, after which the Smecel was slow and the browser stays."""
         await self.load(target)
         page = self.page
         before = page.url
         if not matches(before):
             payload = {"error": unavailable}
         else:
-            payload = await read()
+            async with asyncio.timeout(seconds): payload = await read()
             # page.url is live: the awaited read can navigate the page away from `before`.
             if page.url != before or payload.get("url", before) != before:  # NOSONAR
                 payload = {"error": "page_changed"}
@@ -546,13 +556,14 @@ class _SourcePage:
         year = command.get("year")
         if command["command"] == "schedule":
             from .class_schedule import grade_url, matches_grade
-            await self.read_page(grade_url(), matches_grade, self.read_schedule, "schedule_unavailable")
+            await self.read_page(grade_url(), matches_grade, self.read_schedule, "schedule_unavailable", SCHEDULE_READ_SECONDS)
             return
         if command["command"] == "incidents":
             from .class_incidents import INCIDENTS_JS, list_url as incidents_url, matches_list as matches_incidents
             # The list's counts and each student's records.
             await self.read_page(incidents_url(year), lambda url: matches_incidents(url, year),
-                                 lambda: self.page.call(INCIDENTS_JS, year), "incidents_unavailable")
+                                 lambda: self.page.call(INCIDENTS_JS, {"year": year, "seconds": INCIDENTS_READ_SECONDS}),
+                                 "incidents_unavailable", INCIDENTS_READ_SECONDS + READ_GRACE_SECONDS)
             return
         if command["command"] == "student-report":
             from .student_report import REPORT_JS, export_query, form_url as report_url, matches_form as matches_report
@@ -560,7 +571,7 @@ class _SourcePage:
             # never a file.
             await self.read_page(report_url(year), lambda url: matches_report(url, year),
                                  lambda: self.page.call(REPORT_JS, {"year": year, "query": export_query()}),
-                                 "report_unavailable")
+                                 "report_unavailable", REPORT_READ_SECONDS)
             return
         await self._capture(command)
 
