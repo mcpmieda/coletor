@@ -569,26 +569,20 @@ if __name__ == '__main__':
 
 class SignInFormTests(unittest.TestCase):
     def page(self, accepts, modal=False):
-        class Locator:
-            def __init__(self, page): self.page = page
-            async def count(self): return 0 if self.page.signed else 1
-            async def is_visible(self): return not self.page.hidden
-        class Navigation:
-            async def __aenter__(self): return self
-            async def __aexit__(self, *_): return False
         class Page:
             def __init__(self):
                 self.signed, self.filled, self.visited = False, {}, []
-                self.hidden, self.clicks = modal, []
-            async def goto(self, url, wait_until): self.visited.append(url)
-            def locator(self, selector): return Locator(self)
-            async def fill(self, selector, value):
+                self.hidden, self.clicks, self.url = modal, [], None
+            async def goto(self, url, timeout): self.visited.append(url)
+            async def count(self, selector): return 0 if self.signed else 1
+            async def visible(self, selector): return not self.hidden
+            async def fill(self, selector, value, timeout):
                 if self.hidden: raise RuntimeError('login-form-hidden')
                 self.filled[selector] = value
-            def expect_navigation(self, **_): return Navigation()
-            async def click(self, selector):
+            async def navigation(self, act, timeout): await act()
+            async def click(self, selector, timeout):
                 self.clicks.append(selector)
-                if selector == 'button[onclick="abrirModal()"]:visible':
+                if selector == 'button[onclick="abrirModal()"]':
                     self.hidden = False
                     return
                 self.signed = accepts and self.filled.get('#senha') == SYNTHETIC_LOGIN['password']

@@ -93,7 +93,7 @@ class ReadingAssetTests(unittest.TestCase):
         from coletor.manual_worker import reading_page_asset
         origin = 'https://www.smecel.com.br'
         def request(kind, page):
-            return SimpleNamespace(resource_type=kind, frame=SimpleNamespace(url=origin + page))
+            return SimpleNamespace(resource_type=kind, frame_url=origin + page)
         diary = '/sistema/escola/diario_frequencia.php?ct=13331&ano=2026'
         listing = '/sistema/escola/turmaListar.php?ano=2026'
         for kind in ('image', 'font', 'media'):
@@ -103,13 +103,28 @@ class ReadingAssetTests(unittest.TestCase):
             self.assertFalse(reading_page_asset(request(kind, '/index.php')))
         for kind in ('document', 'script', 'stylesheet', 'xhr', 'fetch'):
             self.assertFalse(reading_page_asset(request(kind, listing)))
-        lookalike = SimpleNamespace(resource_type='image', frame=SimpleNamespace(url='https://smecel.example' + diary))
+        lookalike = SimpleNamespace(resource_type='image', frame_url='https://smecel.example' + diary)
         self.assertFalse(reading_page_asset(lookalike))
         class Detached:
             resource_type = 'image'
             @property
-            def frame(self): raise RuntimeError('service worker')
+            def frame_url(self): raise RuntimeError('service worker')
         self.assertFalse(reading_page_asset(Detached()))
+
+    def test_the_request_gate_lets_only_the_smecel_through_and_answers_the_one_approved_script(self):
+        from types import SimpleNamespace
+        from coletor.manual_worker import VENDORED_SCRIPTS, request_verdict
+        def request(url, method='GET', kind='document'):
+            return SimpleNamespace(url=url, method=method, resource_type=kind, frame_url='https://www.smecel.com.br/index.php')
+        self.assertIs(request_verdict(request('https://www.smecel.com.br/sistema/escola/turmaListar.php?ano=2026')), True)
+        for refused in ('https://unapproved.invalid/x', 'http://www.smecel.com.br/index.php', 'https://smecel.com.br/', 'wss://www.smecel.com.br/s'):
+            self.assertIs(request_verdict(request(refused)), False)
+        cdn = next(iter(VENDORED_SCRIPTS))
+        kind, body = request_verdict(request(cdn, kind='script'))
+        self.assertTrue(kind.startswith('application/javascript') and len(body) > 50_000)
+        # Only that exact address, and only read: nothing else of the CDN, nothing sent to it.
+        self.assertIs(request_verdict(request(cdn, 'POST')), False)
+        self.assertIs(request_verdict(request(cdn + '?v=2')), False)
 
     def test_list_wait_ends_on_rows_or_a_login_form(self):
         from coletor.manual_worker import LIST_SETTLED_JS
@@ -119,28 +134,17 @@ class ReadingAssetTests(unittest.TestCase):
 
 class NoPrintTests(unittest.TestCase):
     def test_isolated_edge_disables_the_diary_print_dialog(self):
-        import asyncio
-        from coletor.manual_worker import NO_PRINT_JS, configure_context
-        class Context:
-            def __init__(self): self.scripts=[]
-            async def route(self,*_): pass
-            async def route_web_socket(self,*_): pass
-            async def add_init_script(self,script): self.scripts.append(script)
-        context=Context();asyncio.run(configure_context(context))
-        self.assertIn(NO_PRINT_JS,context.scripts)
+        from coletor.manual_worker import NO_PRINT_JS, PAGE_SCRIPTS
+        self.assertIn(NO_PRINT_JS, PAGE_SCRIPTS)
         self.assertIn("'print'",NO_PRINT_JS);self.assertIn('writable: false',NO_PRINT_JS)
 
 
 class HiddenBrowserTests(unittest.TestCase):
     def test_hidden_edge_uses_headless_engine_and_visible_identity(self):
-        from coletor.manual_worker import browser_options, visible_identity
-        class Proxy: configuration = {"server": "http://127.0.0.1:1"}
-        self.assertFalse(browser_options(Proxy())["headless"])
-        self.assertTrue(browser_options(Proxy(), True)["headless"])
-        self.assertIn("--disable-quic", browser_options(Proxy(), True)["args"])  # same isolation flags
-        class Browser: version = "155.0.4283.62"
-        self.assertEqual(visible_identity(Browser(), False), {})
-        agent = visible_identity(Browser(), True)["user_agent"]
+        from coletor.manual_worker import EDGE_ARGUMENTS, visible_identity
+        self.assertIn("--disable-quic", EDGE_ARGUMENTS)  # The same isolation flags, hidden or shown.
+        self.assertIsNone(visible_identity("155.0.4283.62", False))
+        agent = visible_identity("155.0.4283.62", True)
         self.assertIn("Edg/155.0.0.0", agent); self.assertNotIn("Headless", agent)
 
     def test_hidden_only_when_the_coletor_can_sign_in_by_itself(self):

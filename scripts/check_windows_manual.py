@@ -43,42 +43,41 @@ class _SyntheticSmecel:
         self.captures = 0
         self.login_received = False
 
-    async def route(self, route):
-        if '/qa-only-login' in route.request.url:
-            self.login_received = route.request.method == 'POST' and route.request.post_data == 'SYNTHETIC_LOGIN_ONLY'
-            await route.fulfill(status=200, content_type='text/plain', body='synthetic login done')
-        elif urlsplit(route.request.url).path == self.list_path:
+    def answer(self, request):
+        """What the synthetic Smecel answers a request the gate let through: (content type, body), or False."""
+        if '/qa-only-login' in request.url:
+            self.login_received = request.method == 'POST' and request.post_data == 'SYNTHETIC_LOGIN_ONLY'
+            return 'text/plain', b'synthetic login done'
+        if urlsplit(request.url).path == self.list_path:
             self.visits += 1
-            await self._class_list(route)
-        elif urlsplit(route.request.url).path.endswith('/diario_frequencia.php'):
-            await route.fulfill(status=200,content_type='text/html',body=self.raw)
-        else:
-            Path(self.progress).with_name('unexpected-student-navigation.json').write_text('{"unexpected":true}',encoding='utf-8')
-            await route.abort()
+            return self._class_list(request)
+        if urlsplit(request.url).path.endswith('/diario_frequencia.php'):
+            return 'text/html; charset=utf-8', self.raw.encode('utf-8')
+        Path(self.progress).with_name('unexpected-student-navigation.json').write_text('{"unexpected":true}',encoding='utf-8')
+        return False
 
-    async def _class_list(self, route):
+    def _class_list(self, request):
         if self.visits == 1:
             login = """<html><body><input type=password value=SYNTHETIC_ONLY>
                     <button id=qa-sign-in>Entrar com exemplo</button><script>
                     document.querySelector('#qa-sign-in').onclick=()=>fetch('/qa-only-login', {method:'POST',body:'SYNTHETIC_LOGIN_ONLY'}).then(()=>location.href=location.href);
                     setTimeout(()=>document.querySelector('#qa-sign-in').click(),500);
                     </script></body></html>"""
-            await route.fulfill(status=200, content_type='text/html', body=login)
-        else:
-            year=int(dict(parse_qsl(urlsplit(route.request.url).query)).get('ano','2026'))
-            await route.fulfill(status=200, content_type='text/html; charset=utf-8', body=_class_listing(year, self.organization, self.school))
-            Path(self.progress).write_text(json.dumps({'post_open_navigation': True, 'synthetic_login_received': self.login_received}), encoding='utf-8')
+            return 'text/html; charset=utf-8', login.encode('utf-8')
+        year=int(dict(parse_qsl(urlsplit(request.url).query)).get('ano','2026'))
+        Path(self.progress).write_text(json.dumps({'post_open_navigation': True, 'synthetic_login_received': self.login_received}), encoding='utf-8')
+        return 'text/html; charset=utf-8', _class_listing(year, self.organization, self.school).encode('utf-8')
 
     def delay_captures(self, page):
-        evaluate = page.evaluate
+        call = page.call
         async def delayed(script, *arguments):
             if script == self.module.DIARY_JS:
                 self.captures += 1
                 if self.captures == 2:
                     Path(self.progress).with_name('second-capture-started.json').write_text('{"started":true}', encoding='utf-8')
                 await asyncio.sleep(1)
-            return await evaluate(script, *arguments)
-        page.evaluate = delayed
+            return await call(script, *arguments)
+        page.call = delayed
 
 
 def synthetic_browser(progress):
@@ -89,16 +88,18 @@ def synthetic_browser(progress):
                  build_fixture(include_edge_cases=False))
     from coletor.class_catalog import LIST_PATH, ORGANIZATION, SCHOOL
     smecel = _SyntheticSmecel(progress, raw, module, LIST_PATH, ORGANIZATION, SCHOOL)
-    original_context, original_page = module.configure_context, module.configure_page
-    async def configure_context(context):
-        await original_context(context, smecel.route)
-    def configure_page(page):
-        original_page(page)
-        smecel.delay_captures(page)
+    gate, source = module.request_verdict, module._SourcePage
+    def request_verdict(request):
+        # Only what the program's own gate lets through reaches the synthetic Smecel.
+        verdict = gate(request)
+        return smecel.answer(request) if verdict is True else verdict
+    def source_page(edge):
+        smecel.delay_captures(edge.page)
+        return source(edge)
     def no_network():
         raise OSError('synthetic_upstream_forbidden')
     module.OriginProxy = lambda: OriginProxy(dial=no_network)
-    module.configure_context, module.configure_page = configure_context, configure_page
+    module.request_verdict, module._SourcePage = request_verdict, source_page
     module.main()
 
 

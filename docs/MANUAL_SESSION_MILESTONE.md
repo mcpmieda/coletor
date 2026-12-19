@@ -1,5 +1,7 @@
 # Marco 1: entrada assistida e leitura manual
 
+> Desde 19/12/2026 o worker não usa mais Playwright: o Edge é comandado direto pelo protocolo dele, por um canal privado (`app/coletor/edge.py`). O que este documento descreve sobre isolamento, proxy e filtro de pedidos continua valendo; onde ele cita o Playwright, leia esse módulo.
+
 Base: `main` após a resolução da auditoria #3. Esta etapa não altera o
 Ecossistema, banco, permissões, proteção de branches ou autenticação de dispositivos.
 Sonar permanece em uma etapa posterior.
