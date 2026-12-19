@@ -99,10 +99,11 @@ def year_over(status, now_ts):
 
 
 def agendas(status, now_ts):
-    """(frequency agenda, report agenda) in force: none after the school year, when nothing starts
-    by the agenda any more and only the buttons collect."""
-    if year_over(status, now_ts): return None, None
-    return status['settings']['schedule'], status['settings'].get('reportSchedule')
+    """(frequency agenda, report agenda) in force. After the school year the frequency (with the
+    grid and the incidents) no longer starts by its agenda, only by its button; the student report
+    keeps its own, and still sends only what changed."""
+    settings = status['settings']
+    return (None if year_over(status, now_ts) else settings['schedule']), settings.get('reportSchedule')
 
 
 def label(value):
@@ -739,7 +740,7 @@ class FrequencyRuntime:
                     'report': dict(self._report, paused=self._report_paused),
                     # What the Ecossistema did with the last report (no student names reach a device).
                     'studentReport': copy.deepcopy(self._status.get('studentReport')) if self._status else None,
-                    # After the school year only the buttons collect: the window says so.
+                    # After the school year only its button starts the frequency: the window says so.
                     'yearOver': bool(self._status) and year_over(self._status, self._clock()),
                     # Status shown locally contains operational settings only.
                     'settings': copy.deepcopy(self._status['settings']) if self._status else None}

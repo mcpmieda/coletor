@@ -17,7 +17,7 @@ interface StudentReportState {
 export interface CollectorStatus {
   state: 'connect' | 'ready' | 'reserve' | 'collecting' | 'paused' | 'login-required' | 'error';
   code: string | null; active: boolean; localPaused: boolean; persistent: boolean;
-  /** The school year's last school day has passed: nothing starts by the agenda, only the buttons collect. */
+  /** The school year's last school day has passed: the frequency starts only by its button. */
   yearOver?: boolean;
   progress: { completed: number; total: number; classLabel: string | null };
   /** A run started and is still signing in / reading the class list: show the bar already. */

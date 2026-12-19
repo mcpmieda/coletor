@@ -1131,7 +1131,7 @@ class RuntimeTests(unittest.TestCase):
         self.runtime.tick()
         self.assertEqual(self.runtime.collect.call_count, 0)
         self.assertFalse(self.runtime._operation.locked())
-        # No agenda time is near any more: this computer asks the Ecossistema at the quiet pace.
+        # No frequency time is near any more: this computer asks the Ecossistema at the quiet pace.
         self.assertTrue(self.runtime._quiet(self.provider.now))
         # On the last school day itself the agenda still runs.
         self.provider.last_school_day = now.date().isoformat()
@@ -1148,7 +1148,10 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(frequency_runtime.year_over(status, NOW))
         self.assertFalse(frequency_runtime.year_over({**status, 'lastSchoolDay': None}, NOW))
         self.assertEqual(frequency_runtime.agendas(status, NOW), (status['settings']['schedule'], None))
-        self.assertEqual(frequency_runtime.agendas({**status, 'lastSchoolDay': '2026-01-05'}, NOW), (None, None))
+        # After the year the frequency's agenda is void; the student report keeps its own.
+        report = {'timezone': 'America/Bahia', 'enabled': True, 'every': 30, 'from': '08:00', 'to': '09:00', 'weekdays': [1]}
+        over = {'settings': {**status['settings'], 'reportSchedule': report}, 'lastSchoolDay': '2026-01-05'}
+        self.assertEqual(frequency_runtime.agendas(over, NOW), (None, report))
         # A day that is not a date is no status at all.
         self.provider.last_school_day = '15/12/2026'
         with self.assertRaises(FrequencyError): self.runtime._fresh()
