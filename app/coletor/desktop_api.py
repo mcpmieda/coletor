@@ -7,6 +7,7 @@ from .institutional_access import InstitutionalAccess, AccessDenied
 from .device_provider import DeviceProvider
 from .frequency_runtime import FrequencyRuntime
 from .history import MAX_ENTRIES
+from .limits import ACADEMIC_YEAR
 from .protected_storage import StorageError
 from .resume_store import ResumeStore, report_pause_store
 from functools import wraps
@@ -472,7 +473,9 @@ class DesktopApi(PreviewApi):
 
     def get_manual_class_selection_preferences(self):
         saved = self._manual_session._selections.read()
-        return {"last_year": saved["selection"]["scope"]["year"] if saved["selection"] else None,
+        # year: the school year this Coletor collects, the one the dialog proposes (the classes
+        # chosen for any other year are never used by the collection).
+        return {"year": ACADEMIC_YEAR, "last_year": saved["selection"]["scope"]["year"] if saved["selection"] else None,
                 "revalidation_required": True, "notice": saved["notice"]}
 
     def discover_manual_classes(self, generation, confirmed):

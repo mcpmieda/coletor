@@ -138,7 +138,6 @@ conteúdo e casos são reprodutíveis a partir de `app/coletor/demo.py`.
 - [Fixture sintética e cobertura](fixtures/README.md)
 - [Verificação desta versão](docs/VERIFICATION.md)
 
-Trabalho em PR aberta. Sem merge, deploy, publicação produtiva ou escrita em produção. O instalador candidato é artefato privado do CI, condicionado aos testes.
 
 
 ## Revalidação da auditoria #3

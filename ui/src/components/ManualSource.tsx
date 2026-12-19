@@ -14,7 +14,7 @@ interface CatalogReply {
 }
 type Failure = { error: string };
 export interface ManualBridge {
-  get_manual_class_selection_preferences(): Promise<{ last_year: number | null; revalidation_required: true; notice: string }>;
+  get_manual_class_selection_preferences(): Promise<{ year: number; last_year: number | null; revalidation_required: true; notice: string }>;
   prepare_manual_login(year: number): Promise<ManualStatus | Failure>;
   open_manual_session(generation: number, confirmed: boolean): Promise<ManualStatus | Failure>;
   discover_manual_classes(generation: number, confirmed: boolean): Promise<CatalogReply | Failure>;
@@ -37,14 +37,15 @@ async function bridge(): Promise<ManualBridge> {
 /** Load the Smecel class list (signing in with the saved access) and choose classes. */
 export default function ManualSource({ onChanged }: Readonly<{ onChanged?: () => void }> = {}) {
   const [busy, setBusy] = useState(false);
-  const [year, setYear] = useState('2026');
+  // Until the Coletor says which school year it collects (a moment), the calendar's.
+  const [year, setYear] = useState(() => String(new Date().getFullYear()));
   const [session, setSession] = useState<ManualStatus | null>(null);
   const [catalog, setCatalog] = useState<CatalogReply | null>(null);
   const [error, setError] = useState('');
   const active = useRef(false), operation = useRef(0), closing = useRef(false);
   const yearEdited=useRef(false);
   useEffect(()=>{let current=true;void nativeApi().then(api=>api?.get_manual_class_selection_preferences?.()).then(prefs=>{
-    if(current && !yearEdited.current && prefs?.last_year)setYear(String(prefs.last_year));
+    if(current && !yearEdited.current && prefs?.year)setYear(String(prefs.year));
   }).catch(()=>undefined);return()=>{current=false;};},[]);
   useEffect(() => () => { operation.current++; }, []);
   useEffect(() => {
