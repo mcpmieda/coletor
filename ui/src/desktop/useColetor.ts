@@ -93,7 +93,8 @@ export function useColetor(): ColetorState {
     return () => { mounted.current = false; };
   }, [refresh]);
 
-  const collecting = liveStatus?.state === 'collecting' || liveStatus?.preparing === true;
+  // A run of either task is followed closely: the report's too, or its bar stayed for a minute after it ended.
+  const collecting = liveStatus?.state === 'collecting' || liveStatus?.preparing === true || liveStatus?.report?.running === true;
   // Each refresh asks the Ecossistema: while nothing is being collected the window asks once a minute,
   // and not at all while it is hidden in the tray (ecossistema#1450, finding 7). The tray has its
   // own signal: WebView2 keeps the document "visible" there.

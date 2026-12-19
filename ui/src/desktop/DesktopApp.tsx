@@ -38,12 +38,15 @@ function lastRunMood(status: Run['status']): FoxMood {
 }
 
 /** The dot color and the words of the line under the fox. */
-function serviceState(s: ColetorState['status']): [string, string] {
+export function serviceState(s: ColetorState['status']): [string, string] {
   if (!s) return ['bg-default', 'Abrindo…'];
   if (!s.active) return ['bg-danger', 'Coleta desligada'];
   if (s.localPaused || s.settings?.paused) return ['bg-warning', 'Pausada'];
-  if (s.state === 'collecting') return ['bg-accent', 'Coletando agora'];
+  if (s.state === 'collecting' || s.preparing || s.report?.running) return ['bg-accent', 'Coletando agora'];
   if (s.code === 'ACCESS_UNAVAILABLE') return ['bg-warning', 'Sem conexão, tentando de novo'];
+  // Where someone has to act, or nothing starts by itself, the line never says all is well.
+  if (s.state === 'login-required') return ['bg-danger', 'Falta entrar no Smecel'];
+  if (s.yearOver) return ['bg-default', 'Ano letivo encerrado'];
   return ['bg-success', 'Coleta automática ativa'];
 }
 
@@ -72,7 +75,7 @@ export default function DesktopApp() {
   const title = NAV.find(n => n.id === page)!.label;
 
   return (
-    <div className="flex h-screen">
+    <div className="flex min-h-0 flex-1">
       <aside className="flex w-64 shrink-0 flex-col border-r border-separator bg-background-secondary px-3 py-4">
         <div className="mb-6 flex items-center gap-2.5 px-2">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent">

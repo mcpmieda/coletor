@@ -40,7 +40,6 @@ export function useDesktopTray(activity: DesktopActivity) {
   const [available, setAvailable] = useState(false);
   // Whether the Coletor opens with Windows (the installer's logon task): the same answer brings it.
   const [autostart, setAutostart] = useState(false);
-  const [notice, setNotice] = useState('');
   useEffect(() => {
     const api = window.pywebview?.api;
     if (!api?.get_desktop_status) return;
@@ -53,8 +52,8 @@ export function useDesktopTray(activity: DesktopActivity) {
       void api.get_desktop_status!().then(s => {
         if (!alive) return;
         if ('error' in s) { again(); return; }
-        setAvailable(s.tray_available); setAutostart(s.autostart === true); setNotice(s.tray_available ? '' : 'Bandeja indisponível. Você pode fechar a janela normalmente.');
-      }).catch(() => { if (alive) setNotice('Não foi possível verificar a bandeja.'); });
+        setAvailable(s.tray_available); setAutostart(s.autostart === true);
+      }).catch(() => undefined);
     };
     window.addEventListener('coletortrayready', read); read();
     return () => { alive = false; window.clearTimeout(retry); window.removeEventListener('coletortrayready', read); };
@@ -65,7 +64,7 @@ export function useDesktopTray(activity: DesktopActivity) {
     const update = () => {
       const api = window.pywebview?.api;
       if (!api?.set_tray_context) return;
-      void syncTrayContext(api as TrayBridge, activity, media.matches).catch(() => setNotice('Não foi possível atualizar o estado da bandeja.'));
+      void syncTrayContext(api as TrayBridge, activity, media.matches).catch(() => undefined);
     };
     update(); media.addEventListener('change', update);
     window.addEventListener('pywebviewready', update);
@@ -79,9 +78,7 @@ export function useDesktopTray(activity: DesktopActivity) {
   async function hide() {
     const api = window.pywebview?.api;
     if (!available || !api?.hide_window) return undefined;
-    const problem = await hideInTray(api as TrayBridge);
-    if (problem) setNotice(problem);
-    return problem;
+    return hideInTray(api as TrayBridge);
   }
-  return { available, autostart, notice, hide };
+  return { available, autostart, hide };
 }

@@ -240,7 +240,8 @@ export default function InstitutionalAccess() {
   // Authorized: the collector reconciles, supersedes or sets aside the local
   // queue by itself. Only a queue still unreadable after it was opened with
   // the live access (bound) asks a person.
-  if (authorized) return <>{verified && recovery?.pending && recovery.unreadable && recovery.bound !== false && <div className="p-4">{recoveryPanel()}</div>}{recoveryNotice && <p role="alert" className="p-4">{recoveryNotice}</p>}{clockWrong && <p role="alert" className="p-4">{COLLECTOR_CODES.CLOCK_OUT_OF_SYNC}</p>}<DesktopApp /></>;
+  // One window high, the notices included: above a panel of the whole height they pushed its foot off the window.
+  if (authorized) return <div className="flex h-screen flex-col">{verified && recovery?.pending && recovery.unreadable && recovery.bound !== false && <div className="p-4">{recoveryPanel()}</div>}{recoveryNotice && <p role="alert" className="p-4">{recoveryNotice}</p>}{clockWrong && <p role="alert" className="p-4">{COLLECTOR_CODES.CLOCK_OUT_OF_SYNC}</p>}<DesktopApp /></div>;
   return <main className="institutional-entry"><section className="panel" aria-labelledby="institutional-title">
     <img src="./mascot/head.png" width="52" height="52" alt="" />
     <h1 id="institutional-title">Entrar no Ecossistema</h1><p>Autorize este computador para usar o Coletor.</p>

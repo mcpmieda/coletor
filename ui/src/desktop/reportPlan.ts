@@ -1,5 +1,5 @@
 import type { HistoryEntry, ReportSchedule, SharedSchedule } from '../collector';
-import { DAY_NAMES, MAX_EVERY_MINUTES, editorDay, isTime, nextFrom, reaches, serverDay, toMinutes, toTime } from './periods';
+import { DAY_NAMES, MAX_EVERY_MINUTES, daysText, editorDay, isTime, nextFrom, reaches, serverDay, toMinutes, toTime } from './periods';
 import { isStepFailure } from './runs';
 
 /** Ecossistema rule (frequencyReportScheduleV2): the report runs every 30 minutes or more. */
@@ -25,8 +25,7 @@ export function nextReportRun(schedule: ReportSchedule | null | undefined, now =
 export function reportText(schedule: ReportSchedule | null | undefined): string {
   if (!schedule) return 'Agenda ainda não configurada';
   if (!schedule.enabled || !schedule.weekdays.length) return 'Sem leituras automáticas';
-  const days = schedule.weekdays.map(editorDay).sort((a, b) => a - b).map(d => DAY_NAMES[d].slice(0, 3).toLowerCase());
-  return `A cada ${schedule.every} min, das ${schedule.from} às ${schedule.to} · ${days.join(', ')}`;
+  return `A cada ${schedule.every} min, das ${schedule.from} às ${schedule.to} · ${daysText(schedule.weekdays.map(editorDay))}`;
 }
 
 /**

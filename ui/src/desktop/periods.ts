@@ -63,7 +63,8 @@ export function scheduleText(draft: PeriodDraft): string {
   return `${when} · ${days}${check}`;
 }
 
-function daysText(days: number[]): string {
+/** The days of an agenda as both task cards say them ("seg a sex"); days in the editor's numbering. */
+export function daysText(days: number[]): string {
   const sorted = [...days].sort(byNumber);
   const short = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
   if (sorted.length === 7) return 'todos os dias';

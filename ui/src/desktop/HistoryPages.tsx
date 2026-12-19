@@ -1,5 +1,5 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
-import { Alert, Button, Modal, Table, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import { Alert, Button, Modal, ToggleButton, ToggleButtonGroup } from '@heroui/react';
 import { AlertTriangle, Info, RefreshCw, XCircle } from 'lucide-react';
 import { HISTORY_LIMIT, type HistoryEntry } from '../collector';
 import { classesDone, fmtDate, fmtDuration, groupReportRuns, groupRuns, logEvents, runSummary, type Level, type Run } from './runs';
@@ -10,6 +10,32 @@ const seconds = (ms?: number) => (ms === undefined ? '—' : `${(ms / 1000).toFi
 function stepStatus(step: Run['steps'][number]): string {
   if (step.failed) return 'error';
   return step.review ? 'review' : 'ok';
+}
+
+/** The runs of one task, newest first: when each began, how long it took, how it ended and what it
+ *  did. onOpen: a row opens the run's details, by the mouse anywhere on it or by the keyboard on its
+ *  first cell. A plain table: nothing here is sorted, selected or edited. */
+function RunsTable({ label, rows, onOpen }: Readonly<{
+  label: string; onOpen?: (id: string) => void;
+  rows: readonly { id: string; started: number; finished: number | null; status: string; summary: string }[];
+}>) {
+  return (
+    <div className="runs">
+      <table aria-label={label}>
+        <thead><tr><th scope="col">Início</th><th scope="col">Duração</th><th scope="col">Status</th><th scope="col">Resumo</th></tr></thead>
+        <tbody>
+          {rows.map(r => (
+            <tr key={r.id} className={onOpen && 'cursor-pointer'} onClick={onOpen && (() => onOpen(r.id))}>
+              <td>{onOpen ? <button type="button" aria-label={`Abrir a coleta de ${fmtDate(r.started)}`}>{fmtDate(r.started)}</button> : fmtDate(r.started)}</td>
+              <td className="text-muted">{fmtDuration(r.started, r.finished)}</td>
+              <td><StatusChip status={r.status} /></td>
+              <td className="whitespace-normal text-muted">{r.summary}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 // Both pages are memoised: the window renders again at every status poll (each 5 s while
@@ -34,52 +60,12 @@ export const HistoryPage = memo(function HistoryPage({ history, inProgress }: Re
           </Alert.Content>
         </Alert>
       )}
-      <Table>
-        <Table.ScrollContainer>
-          <Table.Content aria-label="Coletas" onRowAction={k => setOpenId(String(k))}>
-            <Table.Header>
-              <Table.Column isRowHeader>Início</Table.Column>
-              <Table.Column>Duração</Table.Column>
-              <Table.Column>Status</Table.Column>
-              <Table.Column>Resumo</Table.Column>
-            </Table.Header>
-            <Table.Body>
-              {runs.map(r => (
-                <Table.Row key={r.id} id={r.id} className="cursor-pointer">
-                  <Table.Cell className="whitespace-nowrap">{fmtDate(r.started)}</Table.Cell>
-                  <Table.Cell className="whitespace-nowrap text-muted">{fmtDuration(r.started, r.finished)}</Table.Cell>
-                  <Table.Cell><StatusChip status={r.status} /></Table.Cell>
-                  <Table.Cell className="whitespace-normal text-muted">{runSummary(r)}</Table.Cell>
-                </Table.Row>
-              ))}
-            </Table.Body>
-          </Table.Content>
-        </Table.ScrollContainer>
-      </Table>
+      <RunsTable label="Coletas" onOpen={setOpenId}
+        rows={runs.map(r => ({ id: r.id, started: r.started, finished: r.finished, status: r.status, summary: runSummary(r) }))} />
       {reports.length > 0 && <>
         <h3 className="pt-2 text-sm font-semibold">Relatório de alunos</h3>
-        <Table>
-          <Table.ScrollContainer>
-            <Table.Content aria-label="Leituras do relatório de alunos">
-              <Table.Header>
-                <Table.Column isRowHeader>Início</Table.Column>
-                <Table.Column>Duração</Table.Column>
-                <Table.Column>Status</Table.Column>
-                <Table.Column>Resumo</Table.Column>
-              </Table.Header>
-              <Table.Body>
-                {reports.slice(0, 50).map(r => (
-                  <Table.Row key={r.id} id={r.id}>
-                    <Table.Cell className="whitespace-nowrap">{fmtDate(r.started)}</Table.Cell>
-                    <Table.Cell className="whitespace-nowrap text-muted">{fmtDuration(r.started, r.finished)}</Table.Cell>
-                    <Table.Cell><StatusChip status={r.status} /></Table.Cell>
-                    <Table.Cell className="whitespace-normal text-muted">{r.detail}</Table.Cell>
-                  </Table.Row>
-                ))}
-              </Table.Body>
-            </Table.Content>
-          </Table.ScrollContainer>
-        </Table>
+        <RunsTable label="Leituras do relatório de alunos"
+          rows={reports.slice(0, 50).map(r => ({ id: r.id, started: r.started, finished: r.finished, status: r.status, summary: r.detail }))} />
       </>}
       <Modal.Backdrop isOpen={!!open} onOpenChange={v => !v && setOpenId(null)} variant="blur">
         <Modal.Container size="lg" scroll="inside">
@@ -145,7 +131,7 @@ export const LogsPage = memo(function LogsPage({ history, error, onRetry }: Read
         </Alert>
       )}
       <div className="flex items-center justify-between">
-        <ToggleButtonGroup size="sm" selectionMode="single" disallowEmptySelection selectedKeys={[level]} onSelectionChange={k => setLevel(String([...k][0]) as typeof level)}>
+        <ToggleButtonGroup aria-label="Mostrar" size="sm" selectionMode="single" disallowEmptySelection selectedKeys={[level]} onSelectionChange={k => setLevel(String([...k][0]) as typeof level)}>
           <ToggleButton id="all">Todos</ToggleButton>
           <ToggleButton id="warn">Avisos</ToggleButton>
           <ToggleButton id="error">Erros</ToggleButton>
@@ -159,9 +145,9 @@ export const LogsPage = memo(function LogsPage({ history, error, onRetry }: Read
               <span className="mt-0.5">{LEVEL_ICON[e.level]}</span>
               <span className="w-28 shrink-0 text-xs leading-5 text-muted">{fmtDate(e.at)}</span>
               <div className="min-w-0 flex-1">
-                <div className="selectable break-words">{e.message}</div>
-                {/* Several lines (incidents to fix in the Smecel) are shown whole, one per line, selectable. */}
-                {e.detail && <div className={e.wrap ?'selectable whitespace-pre-line break-words text-xs text-muted' : 'truncate text-xs text-muted'}>{e.detail}</div>}
+                <div className="break-words">{e.message}</div>
+                {/* Several lines (incidents to fix in the Smecel) are shown whole, one per line. */}
+                {e.detail && <div className={e.wrap ?'whitespace-pre-line break-words text-xs text-muted' : 'truncate text-xs text-muted'}>{e.detail}</div>}
               </div>
             </div>
           ))}

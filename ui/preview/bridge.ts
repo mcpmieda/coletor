@@ -70,7 +70,7 @@ function world(scene: Scene) {
   if (scene === 'ano-encerrado') status.yearOver = true;
   if (scene === 'reserva') Object.assign(status, { state: 'reserve', code: 'lease-busy' });
   if (scene === 'erro') {
-    Object.assign(status, { state: 'error', code: 'SOURCE_LOGIN_FAILED' });
+    Object.assign(status, { state: 'login-required', code: 'SOURCE_LOGIN_FAILED' });
     history.unshift({ at: start - 60, kind: 'failure', code: 'SOURCE_LOGIN_FAILED' });
   }
   if (scene === 'primeira-vez') {

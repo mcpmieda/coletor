@@ -1,47 +1,33 @@
 /* HeroUI's own entry (@heroui/styles) brings the styles of its 84 components, 377 KB that the window
    read at every opening for the few it shows. Same layers and order as that entry, with only the
-   components whose classes reach the built interface; the build stops if one is missing here
-   (vite.config.ts, heroStylesComplete). */
+   components the built interface carries; the build stops if one is missing here or is here
+   without use (vite.config.ts, heroStylesComplete). */
 @layer theme, base, components, utilities;
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import '@heroui/styles/base/base.css' layer(base);
 @import '@heroui/styles/base/scrollbar.css' layer(base);
 @import '@heroui/styles/components/close-button.css' layer(components);
-@import '@heroui/styles/components/description.css' layer(components);
-@import '@heroui/styles/components/error-message.css' layer(components);
 @import '@heroui/styles/components/label.css' layer(components);
-@import '@heroui/styles/components/link.css' layer(components);
 @import '@heroui/styles/components/button.css' layer(components);
 @import '@heroui/styles/components/toggle-button.css' layer(components);
 @import '@heroui/styles/components/toggle-button-group.css' layer(components);
-@import '@heroui/styles/components/toolbar.css' layer(components);
 @import '@heroui/styles/components/list-box-item.css' layer(components);
 @import '@heroui/styles/components/list-box-section.css' layer(components);
 @import '@heroui/styles/components/list-box.css' layer(components);
-@import '@heroui/styles/components/menu.css' layer(components);
-@import '@heroui/styles/components/tag.css' layer(components);
 @import '@heroui/styles/components/switch.css' layer(components);
 @import '@heroui/styles/components/chip.css' layer(components);
-@import '@heroui/styles/components/table.css' layer(components);
 @import '@heroui/styles/components/alert.css' layer(components);
 @import '@heroui/styles/components/progress-bar.css' layer(components);
 @import '@heroui/styles/components/spinner.css' layer(components);
 @import '@heroui/styles/components/checkbox.css' layer(components);
-@import '@heroui/styles/components/fieldset.css' layer(components);
 @import '@heroui/styles/components/input.css' layer(components);
 @import '@heroui/styles/components/number-field.css' layer(components);
-@import '@heroui/styles/components/radio.css' layer(components);
 @import '@heroui/styles/components/textfield.css' layer(components);
-@import '@heroui/styles/components/textarea.css' layer(components);
-@import '@heroui/styles/components/calendar.css' layer(components);
 @import '@heroui/styles/components/time-field.css' layer(components);
 @import '@heroui/styles/components/date-input-group.css' layer(components);
 @import '@heroui/styles/components/card.css' layer(components);
-@import '@heroui/styles/components/header.css' layer(components);
-@import '@heroui/styles/components/separator.css' layer(components);
 @import '@heroui/styles/components/modal.css' layer(components);
-@import '@heroui/styles/components/popover.css' layer(components);
 @import '@heroui/styles/components/tooltip.css' layer(components);
 @import '@heroui/styles/components/select.css' layer(components);
 @import '@heroui/styles/themes/default' layer(theme);
@@ -70,9 +56,17 @@ main { padding: 36px 38px 44px; max-width: 1660px; width: 100%; min-width: 0; }
 .muted { color: var(--muted); }
 .error-message { color: #b42336; background: #fff0f1; border-left: 3px solid currentColor; padding: 12px; border-radius: 8px; margin-top: 16px; }
 .dark .error-message { color: #ffb4bd; background: #452b31; }
-table { border-collapse: collapse; width: 100%; text-align: left; font-size: 12px; white-space: nowrap; }
-th { background: var(--surface-secondary); color: var(--muted); font-weight: 600; font-size: 11px; padding: 12px 16px; position: sticky; top: 0; }
-td { padding: 13px 16px; border-bottom: 1px solid var(--border); }
+/* The runs' tables of Histórico: the titles on a tinted band, the rows on a card inside it. */
+.runs { background: var(--surface-secondary); border-radius: 16px; padding: 0 4px 4px; overflow-x: auto; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; text-align: left; white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; font-size: 11px; padding: 12px 16px; }
+td { background: var(--surface); font-size: 14px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+tbody tr:first-child td:first-child { border-top-left-radius: 12px; }
+tbody tr:first-child td:last-child { border-top-right-radius: 12px; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:last-child td:first-child { border-bottom-left-radius: 12px; }
+tbody tr:last-child td:last-child { border-bottom-right-radius: 12px; }
+tr.cursor-pointer:hover td { background: var(--default); }
 td strong { font-weight: 500; }
 @media (max-width: 1250px) { main { padding: 30px 24px; }.source-actions { justify-content: flex-end; } }
 @media (max-width: 760px) { main { padding: 24px 16px; }h1 { font-size: 23px; }.source-panel { padding: 18px; }.source-actions { justify-content: stretch; }.source-actions button { flex: 1; } }

@@ -46,7 +46,7 @@ export interface HistoryEntry {
   reason?: string; readMs?: number; sendMs?: number;
 }
 interface IncidentNotice { name: string; classLabel: string; incident: string; reason: string; sent: boolean }
-/** How many events the Coletor keeps in its local history (MAX_ENTRIES in app/coletor/history.py). */
+/** How many events the Coletor keeps in its local history (RECENT_ENTRIES in app/coletor/history.py). */
 export const HISTORY_LIMIT = 2000;
 export const COLLECTOR_CODES: Record<string, string> = {
   'lease-busy': 'Outro computador está coletando. Este fica de reserva.',
