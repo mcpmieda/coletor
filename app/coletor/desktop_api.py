@@ -326,12 +326,6 @@ class DesktopApi(PreviewApi):
     def save_shared_schedule(self, revision, schedule):
         return self._operational(lambda: self._collector.save_settings(revision, schedule))
 
-    def pause_school_collection(self, revision, paused):
-        return self._operational(lambda: self._collector.school_pause(revision, paused))
-
-    def discard_pending_collection(self):
-        return self._operational(self._collector.discard_queue)
-
     def get_local_recovery_status(self):
         # Public metadata only: no student, requestId, cookie or login secret.
         try: return self._collector._storage.recovery_status()
@@ -680,7 +674,7 @@ for _name in ("prepare_manual_login", "get_manual_class_selection_preferences", 
     setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
 
 for _name in ('get_collector_status', 'activate_collector', 'collect_now', 'collect_report_now', 'save_report_schedule', 'pause_collector', 'pause_report',
-              'save_shared_schedule', 'pause_school_collection', 'discard_pending_collection',
+              'save_shared_schedule',
               'save_source_credential', 'forget_source_credential'):
     setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
 

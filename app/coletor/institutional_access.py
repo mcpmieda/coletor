@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import threading
 import time
-from typing import Callable, Protocol, TypeVar
+from typing import Callable, TypeVar
 
 OFFICIAL_ORIGIN = "https://admin.escolaieda.com"
 # Proposed contract, not an assertion that this route exists in production.
@@ -29,12 +29,6 @@ class OnlineResponse:
     status: int
     url: str
     body: bytes
-
-
-class AccessProvider(Protocol):
-    def verify_online(self) -> OnlineResponse: ...
-    def open_official_login(self) -> None: ...
-    def close(self) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -132,11 +126,10 @@ class _Flight:
 
 class InstitutionalAccess:
     def __init__(self, provider=None, *, clock=time.time, on_locked=lambda: None,
-                 monotonic=time.monotonic, status_reuse_seconds=STATUS_REUSE_SECONDS):
+                 monotonic=time.monotonic):
         self._provider = provider
         self._clock = clock
         self._monotonic = monotonic
-        self._status_reuse_seconds = status_reuse_seconds
         self._on_locked = on_locked
         self._lock = threading.RLock()
         self._generation = 0
@@ -217,7 +210,7 @@ class InstitutionalAccess:
                 return None
             age = self._monotonic() - confirmed[2]
             proof = confirmed[1]
-        limit = self._status_reuse_seconds if window is None else window
+        limit = STATUS_REUSE_SECONDS if window is None else window
         if 0 <= age <= limit and proof.expires_at > self._clock():
             return proof
         return None

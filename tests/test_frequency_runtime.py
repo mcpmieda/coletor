@@ -83,7 +83,6 @@ class Provider:
             if payload['expectedRevision'] != 0: raise FrequencyError('revision-conflict')
             self.shared_schedule = payload['schedule']
             result['settingsRevision'] = 1
-        elif operation == 'set-paused': self.paused = payload['paused']; result['settingsRevision'] = 1
         elif operation == 'release': result.update(fencingToken=payload['fencingToken'], expiresAt=None)
         self.results[payload['requestId']] = copy.deepcopy(result)
         if operation == 'collect' and self.fail_after_commit:
@@ -521,15 +520,6 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result['lastReceipt']['resolvedRecords'], 1)
         self.assertEqual(self.storage.queue(), [])
 
-    def test_discard_after_annual_reset_requires_confirmation_without_replay(self):
-        self.storage.enqueue({'requestId': DEVICE, 'operation': 'collect', 'academicYear': 2026})
-        self.runtime._receipt = Mock(side_effect=FrequencyError('revision-conflict'))
-        self.runtime._confirm_discard = Mock(return_value=True)
-        self.runtime.discard_queue()
-        self.assertEqual(self.storage.queue(), [])
-        self.runtime._confirm_discard.assert_called_once()
-        self.runtime._receipt.assert_called_once()
-
     def test_activation_declined_persistence_keeps_memory_and_no_source_loop(self):
         self.runtime._active = False
         self.runtime._thread = Mock()  # No actual background timer in this fixture.
@@ -556,18 +546,7 @@ class RuntimeTests(unittest.TestCase):
                                      {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 99, DEVICE)
         self.assertEqual([(m['slot'], m['mark']) for m in payload['marks']], [(1, 'J')])
 
-    def test_discard_reconciles_receipt_first_and_requires_native_confirmation(self):
-        payload = collection_payload(preview(), {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
-                                     {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 99, DEVICE)
-        self.storage.enqueue(payload)
-        self.runtime._confirm_discard = Mock(return_value=False)
-        with self.assertRaises(FrequencyError): self.runtime.discard_queue()
-        self.assertEqual(self.provider.requests[-1]['operation'], 'receipt')
-        self.assertEqual(len(self.storage.queue()), 1)
-        self.runtime._confirm_discard.return_value = True
-        self.runtime.discard_queue()
-        self.assertEqual(self.storage.queue(), [])
-        self.provider.paused = False
+    def test_a_local_pause_blocks_the_source(self):
         self.runtime.local_pause(True)
         self.runtime.collect()
         self.assertEqual(self.source.reads, 0)

@@ -27,8 +27,6 @@ from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL
 from .class_selection import ORIGIN
 
 FORM_PATH = "/sistema/escola/relatorio_alunos_personalizado.php"
-EXPORT_PATH = "relatorio_alunos_personalizado_xlsx.php"
-SCHOOLS_PATH = "ajax/listar_escolas_usuario.php"
 # The Smecel's field names, in the order the export lays out its columns.
 FIELDS = ("escola_nome", "turma_nome", "turma_turno", "etapa_nome", "situacao_matricula", "data_matricula",
           "data_transferencia", "vinculo_aluno_hash", "aluno_cod_inep", "aluno_nascimento", "aluno_filiacao1")

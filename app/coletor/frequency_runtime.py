@@ -16,7 +16,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .device_provider import FrequencyError
 from .device_provider import canonical_frequency
 import hashlib
-import ctypes
 import os
 from .history import CollectorHistory, MAX_ENTRIES
 from .institutional_access import AccessDenied
@@ -27,12 +26,11 @@ from .protected_storage import ProtectedStorage, StorageError
 
 SAFE_CODES = {'invalid-request', 'not-authorized', 'unavailable', 'revision-conflict', 'lease-busy',
               'lease-fenced', 'paused', 'source-invalid', 'identity-review', 'SOURCE_LOGIN_REQUIRED',
-              'SOURCE_CLASS_UNAVAILABLE', 'SOURCE_CLASS_AMBIGUOUS', 'NO_SELECTED_CLASSES', 'NO_CLASSES_IN_SHIFT',
+              'SOURCE_CLASS_UNAVAILABLE', 'NO_SELECTED_CLASSES', 'NO_CLASSES_IN_SHIFT',
               'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'QUEUE_REQUEST_CONFLICT',
               'ACCESS_REQUIRED', 'ACCESS_UNAVAILABLE', 'CANCELLED', 'SOURCE_LOGIN_FAILED',
               'CLASS_RECONCILIATION_REQUIRED', 'SOURCE_LIST_FILTERED', 'CENTER_CLASSES_REQUIRED', 'CLOCK_OUT_OF_SYNC',
-              'PENDING_BATCHES', 'SOURCE_READ_FAILED', 'payload-required',
-              'REPORT_REVIEW', 'REPORT_PREPARING', 'REPORT_AWAITING_RELATION'}
+              'PENDING_BATCHES', 'SOURCE_READ_FAILED', 'payload-required'}
 # Problems an operator must see even with the window hidden in the tray.
 ALERT_CODES = {'SOURCE_LOGIN_REQUIRED', 'SOURCE_LOGIN_FAILED', 'CLASS_RECONCILIATION_REQUIRED', 'SOURCE_LIST_FILTERED',
                'CENTER_CLASSES_REQUIRED', 'NO_SELECTED_CLASSES', 'SOURCE_CLASS_UNAVAILABLE', 'lease-fenced',
@@ -89,14 +87,6 @@ def school_zone(settings, report=False):
     """The zone of the agenda in force: the report's own when asked for, else the frequency's."""
     agenda = (report and settings.get('reportSchedule')) or settings['schedule'] or {'timezone': DEFAULT_ZONE}
     return agenda['timezone']
-
-
-def discard_confirmation():
-    if os.name != 'nt': return False
-    return ctypes.windll.user32.MessageBoxW(None,
-        'O servidor não registrou recibo para o lote pendente. Descartar este lote local e coletar novamente?\n\n'
-        'As marcações já recebidas no Ecossistema serão preservadas.',
-        'Recapturar frequência — Coletor', 0x4 | 0x20 | 0x100) == 6
 
 
 def label(value):
@@ -256,8 +246,6 @@ LESSON_STATES = frozenset({'planned_unknown', 'pending', 'absent', 'excused_abse
 # (the diary showed the point there until 18/11): such an FP, a lesson that never had a roll call,
 # still counts as it did, a lesson without absence, so the Portal shows the past as before.
 PENDING_FROM = '2026-11-19'
-# The whole local history when checking a mark was already logged.
-MAX_HISTORY_SCAN = MAX_ENTRIES
 
 
 # How far around a day the class's marks still tell how many lessons that weekday has.
@@ -446,7 +434,7 @@ class _ClassReads:
 
 class FrequencyRuntime:
     def __init__(self, access, provider, source, directory=None, *, storage=None, clock=time.time,
-                 on_started=lambda: None, on_finished=lambda failed: None, confirm_discard=discard_confirmation,
+                 on_started=lambda: None, on_finished=lambda failed: None,
                  history=None, on_alert=lambda code: None):
         self._access, self._provider, self._source, self._clock = access, provider, source, clock
         self._storage = storage or ProtectedStorage(directory, clock=clock)
@@ -461,7 +449,6 @@ class FrequencyRuntime:
         self._active, self._paused, self._closed = False, False, False
         self._exiting = False  # An update asked the app to quit: start nothing new.
         self._school_paused = False
-        self._confirm_discard = confirm_discard
         self._state, self._code = 'connect', None
         self._transient = None  # (code, first seen, already in history)
         self._status, self._lease, self._class, self._last_receipt = None, None, None, None
@@ -520,7 +507,7 @@ class FrequencyRuntime:
     def _mutation(self, operation, **fields):
         payload = {'operation': operation, 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()), **fields}
         reply = self._committed(self._request(payload), payload)
-        if operation in {'save-settings', 'save-report-settings', 'set-paused'} and reply.get('settingsRevision') != fields['expectedRevision'] + 1:
+        if operation in {'save-settings', 'save-report-settings'} and reply.get('settingsRevision') != fields['expectedRevision'] + 1:
             raise FrequencyError('unavailable')
         return reply
 
@@ -965,7 +952,7 @@ class FrequencyRuntime:
         # An expired session with a saved login is not a blocker: the next slot signs in again.
         blockers = {'SOURCE_LOGIN_FAILED', 'NO_SELECTED_CLASSES',
                     'CENTER_CLASSES_REQUIRED', 'SOURCE_CLASS_UNAVAILABLE',
-                    'SOURCE_CLASS_AMBIGUOUS', 'source-invalid', 'identity-review',
+                    'source-invalid', 'identity-review',
                     'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'PENDING_BATCHES'}
         if self._source_blocked or self._code in blockers:
             # Slots missed while waiting for someone to sign in run once, right after the login.
@@ -1020,7 +1007,7 @@ class FrequencyRuntime:
         # class revision, so the next slot heals them without anyone.
         if self._source_blocked or self._code in {'source-invalid',
                'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'SOURCE_CLASS_UNAVAILABLE',
-               'SOURCE_CLASS_AMBIGUOUS', 'identity-review'}: return
+               'identity-review'}: return
         if not self._operation.acquire(blocking=False):
             self._pending_slots |= late
             self._minute = None  # A concurrent command may finish within this minute.
@@ -1290,7 +1277,7 @@ class FrequencyRuntime:
         symbols = sorted({r.get('source_symbol') or 'icon:unrecognized'
                           for r in preview['snapshot']['records'] if r['state'] == 'unknown'})
         if not symbols: return
-        seen = {e.get('code') for e in self._history.recent(MAX_HISTORY_SCAN) if e['kind'] == 'unknown-mark'}
+        seen = {e.get('code') for e in self._history.recent(MAX_ENTRIES) if e['kind'] == 'unknown-mark'}
         for symbol in symbols:
             if symbol not in seen: self._history.record('unknown-mark', code=symbol, label=class_label)
 
@@ -1576,7 +1563,7 @@ class FrequencyRuntime:
             self._history.record('collection-stopped', code=code)
         if getattr(error, 'code', None) in {
             'NO_SELECTED_CLASSES', 'NO_CLASSES_IN_SHIFT', 'CLASS_RECONCILIATION_REQUIRED',
-            'SOURCE_CLASS_UNAVAILABLE', 'SOURCE_CLASS_AMBIGUOUS',
+            'SOURCE_CLASS_UNAVAILABLE',
             'CENTER_CLASSES_REQUIRED', 'SOURCE_LOGIN_REQUIRED', 'SOURCE_LOGIN_FAILED',
             'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'PENDING_BATCHES', 'source-invalid',
             'identity-review', 'revision-conflict',
@@ -1869,14 +1856,6 @@ class FrequencyRuntime:
                               'NO_SELECTED_CLASSES', 'SOURCE_CLASS_UNAVAILABLE'}:
                 self._state, self._code = 'reserve', None
 
-    def school_pause(self, expected_revision, paused):
-        if type(expected_revision) is not int or expected_revision < 0 or type(paused) is not bool: raise FrequencyError('invalid-request')
-        self._mutation('set-paused', expectedRevision=expected_revision, paused=paused)
-        if paused: self.cancel(purge=False, school_pause=True)
-        else:
-            with self._lock: self._school_paused = False
-        return self.refresh()
-
     def local_pause(self, paused):
         if type(paused) is not bool: raise FrequencyError('invalid-request')
         if paused: self.cancel(purge=False, pause=True)
@@ -1929,25 +1908,6 @@ class FrequencyRuntime:
         if lease is None or lease['deadline'] <= self._clock(): return
         try: self._mutation('release', fencingToken=lease['fencingToken'], code=code)
         except Exception: pass
-
-    def discard_queue(self):
-        # Explicit recapture after fencing/CAS; no automatic adoption.
-        pending = []
-        for entry in self._storage.queue():
-            payload = entry['payload']
-            try:
-                receipt = self._receipt(payload)
-            except FrequencyError as error:
-                # The server retires request IDs at an annual reset: there is
-                # no old receipt to retrieve, and replay is forbidden.
-                if error.code != 'revision-conflict': raise
-                receipt = None
-            if receipt is not None: self._storage.acknowledge(payload['requestId'])
-            else: pending.append(payload['requestId'])
-        if pending and not self._confirm_discard(): raise FrequencyError('CANCELLED')
-        for request_id in pending: self._storage.acknowledge(request_id)
-        with self._lock: self._code = None
-        return self.public_status()
 
     def update_allowed(self, now=None, *, collecting=False):
         """An automatic update may start: nothing running or waiting, and no time of the agenda
