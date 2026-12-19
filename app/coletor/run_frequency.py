@@ -73,9 +73,7 @@ class FrequencyRun:
             failed = self._collect_classes(epoch, pairs, school_zone(status['settings']))
             # No concession is needed here: the steps below take it again when they have something to send.
             self._check(epoch, lease=False)
-            if schedule_due:
-                self._collect_schedule(epoch, catalog, status, school_zone(status['settings']))
-            self._collect_incidents(epoch, catalog, status)
+            self.run_steps(epoch, catalog, status, schedule_due)
             self._close_source()
             self._end_run(catalog, pairs, unmatched, failed)
             return self.public_status()
