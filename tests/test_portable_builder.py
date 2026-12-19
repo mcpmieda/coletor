@@ -136,13 +136,30 @@ class PortableBuildTests(unittest.TestCase):
             for part in builder.UNUSED_PACKAGE_PARTS:
                 (site / part).mkdir(parents=True)
                 (site / part / "file").write_text("x")
-            kept = site / "playwright/driver/package/lib/coreBundle.js"
+            kept = site / "webview/window.py"
+            kept.parent.mkdir()
             kept.write_text("x")
             builder.remove_unused_package_parts(site)
             self.assertFalse(any((site / part).exists() for part in builder.UNUSED_PACKAGE_PARTS))
             self.assertTrue(kept.is_file())
             with self.assertRaisesRegex(ValueError, "not found"):
                 builder.remove_unused_package_parts(site)
+
+    def test_unused_runtime_files_are_removed_and_a_missing_one_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary)
+            for name in (*builder.UNUSED_RUNTIME_FILES, "python313.dll", "_ssl.pyd"):
+                (runtime / name).write_text("x")
+            builder.remove_unused_runtime_files(runtime)
+            self.assertEqual(sorted(p.name for p in runtime.iterdir()), ["_ssl.pyd", "python313.dll"])
+            with self.assertRaisesRegex(ValueError, "not found"):
+                builder.remove_unused_runtime_files(runtime)
+
+    def test_the_bundle_carries_no_browser_driver(self):
+        # 19/12/2026: Playwright and its Node.js were 100 MB of the 135 MB installed.
+        locked = (builder.ROOT / "requirements-windows-portable.txt").read_text(encoding="utf-8")
+        for name in ("playwright", "greenlet", "pyee"):
+            self.assertNotIn(name + "==", locked)
 
     def test_runtime_url_and_hash_are_pinned(self):
         self.assertTrue(builder.PYTHON_URL.startswith("https://www.python.org/ftp/python/"))

@@ -6,6 +6,7 @@ O Coletor já funciona e está em uso na escola. Trate-o como sistema em operaç
 
 - Programa de Windows: Python embutido, janela WebView2 com interface em React (`ui/`) e ícone na bandeja.
 - Lê o Smecel com um Edge escondido e isolado (`app/coletor/manual_worker.py`) e envia ao Ecossistema (`mcpmieda/ecossistema`): frequência, grade de horários, ocorrências e relatório de alunos.
+- O Edge é comandado direto pelo protocolo dele, por um canal privado (`app/coletor/edge.py`). O programa instalado não leva Playwright nem Node.js (eram 100 MB dos 135 MB); o Playwright fica só nos testes da interface, no CI.
 - Roda em poucos computadores da escola. Um lidera a coleta e os outros ficam de reserva. Cerca de 15 turmas, a cada 15 minutos em dia letivo.
 - Atualiza-se sozinho pelas Releases do GitHub. **O que entra na `main` chega aos computadores da escola em minutos.**
 

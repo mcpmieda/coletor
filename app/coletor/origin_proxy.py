@@ -42,8 +42,7 @@ async def verify_proxy(page, proxy):
     try:
         # Probe from a hidden frame: navigating the visible tab to the denied
         # address flashed Edge's "access denied" page before Smecel opened.
-        await page.set_content(opening_html(f"http://127.0.0.1:{server.server_address[1]}/source-isolation-probe"),
-                               wait_until="commit")
+        await page.set_content(opening_html(f"http://127.0.0.1:{server.server_address[1]}/source-isolation-probe"))
         deadline = time.monotonic() + 3
         while server.contacts == 0 and proxy.denied_connections <= before and time.monotonic() < deadline:
             await asyncio.sleep(0.05)

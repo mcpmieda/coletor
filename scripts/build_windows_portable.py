@@ -90,12 +90,14 @@ def ui_license_notices(destination):
     (destination / "LICENCAS-UI.txt").write_text("\n\n-----\n\n".join(notices), encoding="utf-8")
 
 
-# What the locked packages bring that the installed Coletor never runs: Playwright's own developer
-# screens (trace viewer, recorder, HTML report, dashboard), its TypeScript declarations, its browser
-# installation scripts (the Coletor opens the computer's Edge) and its synchronous API (the worker
-# uses the asynchronous one); greenlet's test suite; the console launchers pip writes.
-UNUSED_PACKAGE_PARTS = ("playwright/driver/package/lib/vite", "playwright/driver/package/types",
-                        "playwright/driver/package/bin", "playwright/sync_api", "greenlet/tests", "bin")
+# What the locked packages bring that the installed Coletor never runs: the console launchers pip writes.
+UNUSED_PACKAGE_PARTS = ("bin",)
+# What the official Python brings that neither the Coletor nor a library it carries imports (seen
+# on 19/12/2026 with the runtime without them: every module and the window's platform import, and
+# the isolated Edge passes its checks): SQLite, two compressions, the decimal accelerator (the
+# standard library has its own in Python), the sounds, and the catalog of signatures, which Windows
+# only reads from its own store.
+UNUSED_RUNTIME_FILES = ("sqlite3.dll", "_sqlite3.pyd", "_bz2.pyd", "_lzma.pyd", "_decimal.pyd", "winsound.pyd", "python.cat")
 
 
 def remove_unused_package_parts(site, parts=UNUSED_PACKAGE_PARTS):
@@ -106,6 +108,15 @@ def remove_unused_package_parts(site, parts=UNUSED_PACKAGE_PARTS):
         if not path.is_dir():
             raise ValueError("Unused package part not found: " + part)
         shutil.rmtree(path)
+
+
+def remove_unused_runtime_files(runtime, names=UNUSED_RUNTIME_FILES):
+    """The same rule for the Python runtime's own files: one that is not there stops the build."""
+    for name in names:
+        path = runtime / name
+        if not path.is_file():
+            raise ValueError("Unused runtime file not found: " + name)
+        path.unlink()
 
 
 LAUNCHER = "ColetorFrequencia.exe"
@@ -263,6 +274,7 @@ def build(output, source_commit):
     if sha256(archive) != PYTHON_SHA256:
         raise ValueError("Official Python archive SHA-256 does not match")
     safe_extract(archive, runtime)
+    remove_unused_runtime_files(runtime)
     # Preserve signed official Python bytes. The separate parent has its own trust.
     (runtime / "python313._pth").write_text("python313.zip\n.\nLib\\site-packages\napp\nimport site\n", encoding="ascii")
     site = runtime / "Lib/site-packages"
@@ -293,16 +305,11 @@ def build(output, source_commit):
     ui_license_notices(bundle)
     packages = sorted([{"name": d.metadata["Name"], "version": d.version}
         for d in importlib.metadata.distributions(path=[str(site)])], key=lambda x: x["name"].lower())
-    driver_node = subprocess.run([str(site / "playwright/driver/node.exe"), "--version"],
-                                 check=True, capture_output=True, text=True).stdout.strip()
-    if driver_node != "v24.21.0":
-        raise ValueError("Unexpected browser driver Node runtime")
     manifest = {"application": "Coletor", "version": VERSION, "product_version": PRODUCT_VERSION, "launcher": launcher,
         "kind": "portable-test-not-installer", "source_commit": source_commit,
         "built_at": datetime.now(timezone.utc).isoformat(), "platform": "windows-x64",
         "python_version": PYTHON_VERSION, "python_url": PYTHON_URL,
         "python_archive_sha256": PYTHON_SHA256, "packages": packages,
-        "browser_driver_node_version": driver_node,
         "production_access": "signed-v2-frequency; requires-approved-backend-and-human-activation", "automatic_collection": False,
         "transmission_enabled": False, "frequency_v2_supported": True,
         "real_source_qa": "pending-authorized-operator-validation",

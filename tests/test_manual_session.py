@@ -290,11 +290,12 @@ class PopupShutdownQaTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.2)
             context.pages.pop()
 
+        async def pages(): return len(context.pages)
         closing = asyncio.create_task(close_delayed_popup())
-        self.assertTrue(await wait_for_popup_shutdown(context, timeout=1))
+        self.assertTrue(await wait_for_popup_shutdown(pages, timeout=1))
         await closing
         context.pages.append(object())
-        self.assertFalse(await wait_for_popup_shutdown(context, timeout=0.25))
+        self.assertFalse(await wait_for_popup_shutdown(pages, timeout=0.25))
 
 
 if __name__ == "__main__":

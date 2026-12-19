@@ -58,7 +58,7 @@ def failure_kind(error):
     """The worker's own reading of an exception: a short code, never its message."""
     text = str(error)
     if type(error).__name__ == "TimeoutError":
-        return "smecel-timeout"  # Playwright waited its whole limit for the Smecel page.
+        return "smecel-timeout"  # The Edge waited its whole limit for the Smecel page.
     if "net::ERR_" in text:
         return "network"
     if isinstance(error, ValueError) and text == "selected_class_unavailable":
@@ -96,7 +96,7 @@ def reading_page_asset(request):
         return False
     from urllib.parse import urlsplit
     try:
-        parts = urlsplit(request.frame.url)
+        parts = urlsplit(request.frame_url)
     except Exception:
         return False
     return parts.scheme == "https" and parts.hostname == "www.smecel.com.br" and parts.path in READ_PATHS
@@ -172,7 +172,7 @@ DIARY_JS = ("""async target => {
 # password #senha and submit button[name=logar]. No CAPTCHA is solved or bypassed.
 LOGIN_URL = "https://www.smecel.com.br/index.php"
 LOGIN_FIELDS = ("#usuario", "#senha", 'button[type="submit"][name="logar"]')
-LOGIN_OPENER = 'button[onclick="abrirModal()"]:visible'
+LOGIN_OPENER = 'button[onclick="abrirModal()"]'  # The one in view: a click takes the first it can see.
 
 
 async def sign_in(page, email, password, *, reload=True):
@@ -182,44 +182,42 @@ async def sign_in(page, email, password, *, reload=True):
     reload=False is passed only when an expired session redirected the list
     to this exact login page seconds ago: loading it again repeats the same
     document. An older form is always reloaded before a password is typed."""
-    if reload or getattr(page, "url", None) != LOGIN_URL:
-        await page.goto(LOGIN_URL, wait_until="domcontentloaded")
-    if await page.locator('input[type="password"]').count() == 0:
+    if reload or page.url != LOGIN_URL:
+        async with asyncio.timeout(PAGE_TIMEOUT_MS / 1000):
+            await page.goto(LOGIN_URL)
+    if await page.count('input[type="password"]') == 0:
         return {"logged_in": True}
     user, secret, submit = LOGIN_FIELDS
-    if not await page.locator(user).is_visible():
-        await page.click(LOGIN_OPENER)
-    await page.fill(user, email)
-    await page.fill(secret, password)
-    async with page.expect_navigation(wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS):
-        await page.click(submit)
-    return {"logged_in": await page.locator('input[type="password"]').count() == 0}
+    # Each step waits for its field or button to be in view, for at most the time of one action.
+    async with asyncio.timeout(3 * ACTION_TIMEOUT_MS / 1000):
+        if not await page.visible(user):
+            await page.click(LOGIN_OPENER)
+        await page.fill(user, email)
+        await page.fill(secret, password)
+    async with asyncio.timeout(PAGE_TIMEOUT_MS / 1000):
+        await page.navigation(lambda: page.click(submit))
+    return {"logged_in": await page.count('input[type="password"]') == 0}
 
 
-def browser_options(proxy, hidden=False):
-    # Hidden = Edge's own headless mode: same engine, profile isolation, proxy
-    # gate and request filter; only the window is not shown.
-    return {"channel": "msedge", "headless": bool(hidden), "chromium_sandbox": True,
-            "proxy": proxy.configuration,
-            # HTTP/1.1 tunnels cannot coalesce an approved TLS connection across
-            # origins; QUIC and non-proxied WebRTC UDP must not bypass the gate.
-            "args": ["--disable-http2", "--disable-quic",
-                     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]}
+# HTTP/1.1 tunnels cannot coalesce an approved TLS connection across origins; QUIC and non-proxied
+# WebRTC UDP must not bypass the gate. Hidden or shown, the Edge starts with the same ones.
+# The window is as wide as a desktop's: narrower, the Smecel hides the button that opens its login.
+EDGE_ARGUMENTS = ("--disable-http2", "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                  "--window-size=1280,800")
 
 
-def visible_identity(browser, hidden):
-    """Hidden Edge announces itself as 'HeadlessEdg'; present the same user agent
-    a visible Edge of this exact version sends (Chromium reduced format)."""
-    if not hidden: return {}
-    version = browser.version
+def visible_identity(version, hidden):
+    """Hidden Edge announces itself as headless; the user agent a visible Edge of this exact
+    version sends (Chromium reduced format), or None when the window is shown."""
+    if not hidden: return None
     major = version.split(".", 1)[0]
-    return {"user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-                           f"Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0")}
+    return ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+            f"Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0")
 
 
 def worker_environment(temporary):
-    # Do not pass shell/cloud tokens, custom Node executables or debug settings
-    # into the source browser. Only OS discovery and our own module path remain.
+    # Do not pass shell/cloud tokens or debug settings into the source browser.
+    # Only OS discovery and our own module path remain.
     keys = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "LOCALAPPDATA", "APPDATA",
             "USERPROFILE", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "SYSTEMDRIVE",
             "HOMEDRIVE", "HOMEPATH", "USERNAME", "USERDOMAIN", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"}
@@ -229,48 +227,35 @@ def worker_environment(temporary):
     return environment
 
 
-async def configure_context(context, request_delegate=None):
+# What every document of the isolated Edge starts with. No WebRTC, and no socket or service worker
+# either: neither passes the request gate, so the page gets one that is already closed. The Smecel
+# diary calls window.print() on load, which opened a print dialog over every class: reading never prints.
+PAGE_SCRIPTS = ("""for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+  Object.defineProperty(globalThis, name, {configurable: false, get: () => undefined});
+}""", NO_PRINT_JS, """globalThis.WebSocket = class extends EventTarget {
+  static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+  constructor(url) { super(); this.url = String(url); this.readyState = 3;
+    queueMicrotask(() => { this.dispatchEvent(new Event('error')); this.dispatchEvent(new CloseEvent('close', {code: 1006})); }); }
+  send() {} close() {}
+};
+if (navigator.serviceWorker) navigator.serviceWorker.register = () => Promise.reject(new DOMException('blocked', 'SecurityError'));""")
+
+
+def request_verdict(request):
+    """What the Edge does with a request: the bundled script in place of the one approved CDN address,
+    True for the Smecel's own (reading pages without pictures, fonts or media), False for anything else."""
     from .manual_session import allowed_request
-    async def route_request(route):
-        script = vendored_script(route.request.url) if route.request.method == "GET" else None
-        if script is not None:
-            await route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=script)
-        elif not allowed_request(route.request.url) or reading_page_asset(route.request):
-            await route.abort()
-        elif request_delegate is not None:
-            await request_delegate(route)  # Python-only synthetic QA injection.
-        else:
-            await route.continue_()
-    async def block_socket(socket):
-        await socket.close()
-    await context.route("**/*", route_request)
-    await context.route_web_socket("**/*", block_socket)
-    await context.add_init_script("""for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
-      Object.defineProperty(globalThis, name, {configurable: false, get: () => undefined});
-    }""")
-    # The Smecel diary calls window.print() on load; in the isolated Edge that
-    # opens a print dialog over every class. Reading never prints anything.
-    await context.add_init_script(NO_PRINT_JS)
+    script = vendored_script(request.url) if request.method == "GET" else None
+    if script is not None:
+        return "application/javascript; charset=utf-8", script
+    return allowed_request(request.url) and not reading_page_asset(request)
 
 
-def configure_page(page):
-    async def close_popup(popup):
-        try:
-            await popup.close()
-        except Exception:
-            pass
-    async def close_other_page(other):
-        if other is not page:
-            await close_popup(other)
-    async def cancel_download(download):
-        await download.cancel()
-    page.on("popup", close_popup)
-    # The popup event can wait for its initial navigation. Close at the context
-    # page event too, including an aborted first navigation that stays blank.
-    page.context.on("page", close_other_page)
-    page.on("download", cancel_download)
-    page.set_default_timeout(ACTION_TIMEOUT_MS)
-    page.set_default_navigation_timeout(PAGE_TIMEOUT_MS)
+def stored_items_script(origins):
+    """A saved session's localStorage, put back when a document of that origin starts without it."""
+    items = {o["origin"]: [[i["name"], i["value"]] for i in o.get("localStorage", [])] for o in origins or ()}
+    return ("for (const [name, value] of (" + json.dumps(items) + ")[location.origin] ?? [])"
+            " if (localStorage.getItem(name) === null) localStorage.setItem(name, value);")
 
 
 class BrowserWorker:
@@ -454,22 +439,22 @@ class _SourcePage:
     """The isolated Edge page of one worker session: the page it loaded itself, the class lists
     it validated, and the answer to each command of the private pipe."""
 
-    def __init__(self, page, context):
-        self.page, self.context = page, context
+    def __init__(self, edge):
+        self.edge, self.page = edge, edge.page
         # Navigation ownership. Only a page this worker loaded itself,
         # with no navigation since (user click, script redirect, login,
         # history change), may be reused; anything else forgets both
         # the loaded page and the validated list.
         self.owned = {"url": None, "at": 0.0, "expected": None, "redirected_at": None}
         self.catalogs = {}
-        page.on("framenavigated", self.navigated)
+        self.page.on_navigated = self.navigated
 
     def forget(self):
         self.owned["url"] = None
         self.catalogs.clear()
 
-    def navigated(self, frame):
-        if frame is self.page.main_frame and frame.url != self.owned["expected"]:
+    def navigated(self, url):
+        if url != self.owned["expected"]:
             self.forget()
             self.owned["redirected_at"] = time.monotonic()
 
@@ -478,7 +463,8 @@ class _SourcePage:
         owned["url"] = None
         owned["expected"] = target
         try:
-            await self.page.goto(target, wait_until="domcontentloaded")
+            async with asyncio.timeout(PAGE_TIMEOUT_MS / 1000):
+                await self.page.goto(target)
         finally:
             owned["expected"] = None
         if self.page.url == target:
@@ -495,10 +481,11 @@ class _SourcePage:
         if not matches_list(before, year):
             raise ValueError("listing_changed")  # Login redirect: no rows will come.
         try:
-            await page.wait_for_function(LIST_SETTLED_JS, timeout=LIST_SETTLE_MS)
+            async with asyncio.timeout(LIST_SETTLE_MS / 1000):
+                await page.wait_for(LIST_SETTLED_JS)
         except Exception:
             pass  # Empty list: the observation below rejects it.
-        observation = await page.evaluate(CATALOG_JS)
+        observation = await page.call(CATALOG_JS)
         if page.url != before or observation.get("url") != before:
             raise ValueError("listing_changed")
         catalog = catalog_from_observation(observation, year)
@@ -533,10 +520,10 @@ class _SourcePage:
         from .class_schedule import SCHEDULE_JS, SCHEDULE_LOAD_JS
         # Each class's table arrives only once it is in view: bring every one in and
         # wait; a page still loading is never read.
-        loaded = await self.page.evaluate(SCHEDULE_LOAD_JS)
+        loaded = await self.page.call(SCHEDULE_LOAD_JS)
         if not isinstance(loaded, dict) or loaded.get("pending") != 0:
             return {"error": "schedule_incomplete"}
-        return await self.page.evaluate(SCHEDULE_JS)
+        return await self.page.call(SCHEDULE_JS)
 
     async def answer(self, command):
         try:
@@ -565,22 +552,24 @@ class _SourcePage:
             from .class_incidents import INCIDENTS_JS, list_url as incidents_url, matches_list as matches_incidents
             # The list's counts and each student's records.
             await self.read_page(incidents_url(year), lambda url: matches_incidents(url, year),
-                                 lambda: self.page.evaluate(INCIDENTS_JS, year), "incidents_unavailable")
+                                 lambda: self.page.call(INCIDENTS_JS, year), "incidents_unavailable")
             return
         if command["command"] == "student-report":
             from .student_report import REPORT_JS, export_query, form_url as report_url, matches_form as matches_report
             # The export is fetched by the form page itself and comes back as bytes,
             # never a file.
             await self.read_page(report_url(year), lambda url: matches_report(url, year),
-                                 lambda: self.page.evaluate(REPORT_JS, {"year": year, "query": export_query()}),
+                                 lambda: self.page.call(REPORT_JS, {"year": year, "query": export_query()}),
                                  "report_unavailable")
             return
         await self._capture(command)
 
     async def _send_state(self):
-        state = await self.context.storage_state()
-        state = {'cookies': [c for c in state['cookies'] if c['domain'] in {'www.smecel.com.br', '.smecel.com.br', 'smecel.com.br'}],
-                 'origins': [o for o in state['origins'] if o['origin'] == 'https://www.smecel.com.br']}
+        origin = 'https://www.smecel.com.br'
+        # The Smecel's own cookies and, when the page is on it, what it keeps in localStorage.
+        kept = await self.page.evaluate("Object.entries(localStorage)") if self.page.url.startswith(origin + '/') else []
+        state = {'cookies': [c for c in await self.edge.cookies() if c['domain'] in {'www.smecel.com.br', '.smecel.com.br', 'smecel.com.br'}],
+                 'origins': [{'origin': origin, 'localStorage': [{'name': n, 'value': v} for n, v in kept]}] if kept else []}
         encoded = json.dumps({'storage_state': state}, ensure_ascii=False)
         if len(encoded.encode('utf-8')) > 1024 * 1024: raise ValueError('state_limit')
         print(encoded, flush=True)
@@ -615,7 +604,7 @@ class _SourcePage:
         if not allowed_request(before):
             raise ValueError("listing_changed")
         target = source_url(class_id, year)
-        payload = await page.evaluate(DIARY_JS, target)
+        payload = await page.call(DIARY_JS, target)
         if page.url != before:
             return {"error": "page_changed"}
         if "error" not in payload and payload.get("url") != target:
@@ -669,32 +658,28 @@ async def _serve(source):
 
 async def browser_session(initial):
     from .class_catalog import matches_list
+    from .edge import Edge
     from urllib.parse import parse_qsl, urlsplit
-    from playwright.async_api import async_playwright
     url = initial.get("url", "")
     # The only page a session opens on: the class list of one school year.
     if initial.get("command") != "open" or not matches_list(url, dict(parse_qsl(urlsplit(url).query)).get("ano")):
         raise ValueError("invalid_scope")
+    hidden, saved = initial.get("hidden") is True, initial.get('storage_state') or {}
     with OriginProxy() as proxy:
-        async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch(**browser_options(proxy, initial.get("hidden") is True))
+        edge = await Edge.launch(proxy.configuration, hidden, EDGE_ARGUMENTS, saved.get('cookies', ()))
+        try:
+            await verify_proxy(edge.page, proxy)
+            await edge.configure(request_verdict, [*PAGE_SCRIPTS, stored_items_script(saved.get('origins'))],
+                                 visible_identity(edge.version, hidden))
+            source = _SourcePage(edge)
             try:
-                context = await browser.new_context(accept_downloads=False, service_workers="block",
-                                                    storage_state=initial.get('storage_state'),
-                                                    **visible_identity(browser, initial.get("hidden") is True))
-                page = await context.new_page()
-                configure_page(page)
-                await verify_proxy(page, proxy)
-                await configure_context(context)
-                source = _SourcePage(page, context)
-                try:
-                    await source.load(url)
-                except Exception:
-                    pass
-                print(json.dumps({"opened": True}), flush=True)
-                await _serve(source)
-            finally:
-                await browser.close()
+                await source.load(url)
+            except Exception:
+                pass
+            print(json.dumps({"opened": True}), flush=True)
+            await _serve(source)
+        finally:
+            await edge.close()
 
 
 def main():
