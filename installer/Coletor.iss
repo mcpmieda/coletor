@@ -36,7 +36,11 @@ UsePreviousAppDir=yes
 ; Same name as INSTALLER_MUTEX in app/coletor/updater.py.
 SetupMutex=EcossistemaEscolar.ColetorFrequencia.Instalador
 SetupLogging=no
-UninstallLogMode=append
+; Each update writes the uninstall record of the version it installs, in place of the previous one.
+; Appended (the default), it grew with every automatic update: 16.5 MB on 18/12/2026 on a computer
+; updated since October, read and rewritten whole each time. What an earlier version left in the program folder
+; is deleted by the Coletor itself at its next opening (app/coletor/leftovers.py).
+UninstallLogMode=overwrite
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"

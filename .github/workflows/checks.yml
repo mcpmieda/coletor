@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, feat/preview-diario-anual, feat/manual-session-capture]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read

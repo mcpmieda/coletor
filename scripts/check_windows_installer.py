@@ -72,6 +72,8 @@ def check_upgrade_over_running_app(installer, installed, root, report):
     """Schools get updates while the Coletor runs beside the clock (20/10/2026: exit 5)."""
     report["upgrade_seconds"] = {}
     programa = installed / "programa"
+    record = installed / "unins000.dat"
+    first_record = record.stat().st_size
     if installed_processes(installed) or quit_event_ready():
         raise RuntimeError("unexpected-collector-before-upgrade")
     # 1. A Coletor up to 0.4.245 has no quit event and ignores WM_CLOSE: stopped after a short wait.
@@ -99,6 +101,12 @@ def check_upgrade_over_running_app(installer, installed, root, report):
         raise RuntimeError("old-collector-process-survived-upgrade")
     wait_until(quit_event_ready, 120, "collector-not-reopened-after-upgrade")
     report["checks"]["upgrade_over_running_app_exits_0_and_reopens"] = True
+    # Two updates later the uninstall record is the one of a single installation (UninstallLogMode
+    # in installer/Coletor.iss): appended, it grew with every automatic update.
+    report["uninstall_record_bytes"] = {"first": first_record, "after_updates": record.stat().st_size}
+    if record.stat().st_size > first_record * 1.5:
+        raise RuntimeError("uninstall-record-grows-with-every-update")
+    report["checks"]["uninstall_record_does_not_grow"] = True
 
 
 def _check_inventory(installed, expected_sha, report):

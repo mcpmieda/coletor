@@ -110,6 +110,12 @@ class PublishInstallerTests(unittest.TestCase):
                      'scripts/build_windows_portable.py', 'requirements-windows-portable.txt',
                      'docs/PORTABLE_LEIA_ME.txt', 'scripts/bootstrap/InstalarColetor.cs'):
             self.assertEqual(decide(newer_head_changes=[], since_release_changes=['README.md', path]), 'publish')
+        # The interface's tests and its lint and audit settings are not in the compiled interface.
+        self.assertEqual(decide(newer_head_changes=[], since_release_changes=[
+            'ui/src/desktop/runs.test.ts', 'ui/src/components/FoxCompanion.test.tsx', 'ui/eslint.config.js',
+            'ui/audit-exceptions.json']), 'program-unchanged')
+        for path in ('ui/package.json', 'ui/package-lock.json', 'ui/vite.config.ts', 'ui/src/desktop/runs.ts'):
+            self.assertEqual(decide(newer_head_changes=[], since_release_changes=[path]), 'publish')
         # A newer commit already on main: its own run publishes if it changes the program...
         self.assertEqual(decide(newer_head_changes=['app/coletor/desktop.py'], since_release_changes=['app/x.py']),
                          'newer-build-follows')

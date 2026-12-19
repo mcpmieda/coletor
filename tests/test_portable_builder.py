@@ -130,6 +130,20 @@ class PortableBuildTests(unittest.TestCase):
         report["cleanup"]["remaining_processes"]=1
         with self.assertRaisesRegex(ValueError,"tray"): builder.validate_tray_evidence(report)
 
+    def test_unused_package_parts_are_removed_and_a_missing_one_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            site = Path(temporary)
+            for part in builder.UNUSED_PACKAGE_PARTS:
+                (site / part).mkdir(parents=True)
+                (site / part / "file").write_text("x")
+            kept = site / "playwright/driver/package/lib/coreBundle.js"
+            kept.write_text("x")
+            builder.remove_unused_package_parts(site)
+            self.assertFalse(any((site / part).exists() for part in builder.UNUSED_PACKAGE_PARTS))
+            self.assertTrue(kept.is_file())
+            with self.assertRaisesRegex(ValueError, "not found"):
+                builder.remove_unused_package_parts(site)
+
     def test_runtime_url_and_hash_are_pinned(self):
         self.assertTrue(builder.PYTHON_URL.startswith("https://www.python.org/ftp/python/"))
         self.assertEqual(len(builder.PYTHON_SHA256), 64)
