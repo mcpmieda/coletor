@@ -227,9 +227,10 @@ function FrequencyCard({ status, running, reportRunning, collecting, busy, crede
       </Button>
     );
   } else if (!running && !reportRunning) action = collectButton(status.localPaused || !!status.settings?.paused, onCollect);
+  const scope = status?.classesMode === 'chosen' ? `${classes} turma(s) escolhida(s)` : 'todas as turmas da escola';
   return (
     <TaskCard icon={<LayoutList size={20} />} title="Frequência do Smecel" dim={!status?.active || status.localPaused}
-      subtitle={`Smecel → Ecossistema · ${status?.classesMode === 'chosen' ? `${classes} turma(s) escolhida(s)` : 'todas as turmas da escola'}`}
+      subtitle={`Smecel → Ecossistema · ${scope}`}
       chips={<>
         {!status?.active && <Chip size="sm" variant="soft">Desligada</Chip>}
         {status?.localPaused && <Chip size="sm" variant="soft">Pausada neste computador</Chip>}

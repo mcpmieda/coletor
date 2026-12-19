@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Card, Chip, Modal, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import { Button, Card, Modal, ToggleButton, ToggleButtonGroup } from '@heroui/react';
 import { notify } from './foxSay';
 import { CheckCircle2, KeyRound, ListChecks, LogOut, Monitor, Moon, RefreshCw, Sun, Trash2, XCircle } from 'lucide-react';
 import ManualSource from '../components/ManualSource';

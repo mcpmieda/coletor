@@ -139,24 +139,28 @@ class FrequencyRun:
                 fencing = lease['fencingToken']
             try: self._heartbeat(epoch)
             except Exception as error:
-                # The run ended while this heartbeat was on its way: its failure is nobody's, and
-                # must not cancel whatever starts next.
-                if stop.is_set(): return
-                # A grant that lapsed during a slow capture, or that the
-                # capture loop already replaced, is renewed before the next
-                # send. Only a fence on the current grant cancels the work.
-                with self._lock:
-                    lapsed = (self._lease is None or self._lease['fencingToken'] != fencing
-                              or self._lease['deadline'] <= self._clock())
-                if getattr(error, 'code', None) == 'lease-fenced' and lapsed: continue
-                # Heartbeat only reports device state and does not extend
-                # a lease. A transient outage cannot cancel the source
-                # capture; every transmission still rechecks authority.
-                if getattr(error, 'code', None) in {'unavailable', 'ACCESS_UNAVAILABLE'}:
-                    continue
-                self._error(error)
-                self.cancel(purge=False, school_pause=getattr(error, 'code', None) == 'paused')
-                return
+                if self._heartbeat_ends(error, fencing, stop): return
+
+    def _heartbeat_ends(self, error, fencing, stop):
+        """What a heartbeat that failed means: True when its thread ends here."""
+        # The run ended while this heartbeat was on its way: its failure is nobody's, and
+        # must not cancel whatever starts next.
+        if stop.is_set(): return True
+        # A grant that lapsed during a slow capture, or that the
+        # capture loop already replaced, is renewed before the next
+        # send. Only a fence on the current grant cancels the work.
+        with self._lock:
+            lapsed = (self._lease is None or self._lease['fencingToken'] != fencing
+                      or self._lease['deadline'] <= self._clock())
+        code = getattr(error, 'code', None)
+        if code == 'lease-fenced' and lapsed: return False
+        # Heartbeat only reports device state and does not extend
+        # a lease. A transient outage cannot cancel the source
+        # capture; every transmission still rechecks authority.
+        if code in {'unavailable', 'ACCESS_UNAVAILABLE'}: return False
+        self._error(error)
+        self.cancel(purge=False, school_pause=code == 'paused')
+        return True
 
     def _collect_classes(self, epoch, pairs, zone):
         """Reads each class of the run and sends what changed; returns the names of those whose diary
