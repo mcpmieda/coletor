@@ -45,10 +45,14 @@ class RecordSkipped(ValueError):
 
 # Runs in the list page the worker loaded. The number of pages comes from the page itself
 # ("171 alunos e turmas no filtro atual, 30 por página"), never from this code.
-INCIDENTS_JS = """async (year) => {
+# `seconds`: the reading's own limit. A page the Smecel has not served by then counts as one that
+# failed, and the reading is an incomplete one that still sends what it has; without it a slow
+# Smecel ran into the worker's limit, which closes the browser with everything read (19/12/2026).
+INCIDENTS_JS = """async ({year, seconds}) => {
   const norm=s=>(s||'').normalize('NFC').replace(/\\s+/g,' ').trim();
   const parse=html=>new DOMParser().parseFromString(html,'text/html');
-  const get=async url=>{const r=await fetch(url,{credentials:'same-origin',redirect:'manual'});
+  const signal=AbortSignal.timeout(seconds*1000);
+  const get=async url=>{const r=await fetch(url,{credentials:'same-origin',redirect:'manual',signal});
     if(r.status!==200)throw new Error('status');return parse(await r.text());};
   const text=norm(document.body.innerText);
   const scope={url:location.href,password_form:!!document.querySelector('input[type=password]'),

@@ -12,7 +12,8 @@ from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
 from coletor.device_provider import FrequencyError
-from coletor.frequency_runtime import report_hash, report_times, validate_report_schedule
+from coletor.agenda import report_times, validate_report_schedule
+from coletor.run_report import report_hash
 from coletor.manual_session import SessionError
 from coletor.student_report import (FIELDS, NEVER_ASKED, PROFILE, export_query, report_from_observation,
                                     rows_from_workbook)

@@ -103,7 +103,7 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
             </div>}
             {draft.mode === 'times' && <TimeRows values={draft.times} onChange={times => set({ times })} />}
             {draft.mode !== 'off' && <div className="flex flex-col gap-2"><span className="text-sm">Dias</span>
-              <ToggleButtonGroup size="sm" selectionMode="multiple" selectedKeys={draft.weekdays.map(String)}
+              <ToggleButtonGroup aria-label="Dias da semana" size="sm" selectionMode="multiple" selectedKeys={draft.weekdays.map(String)}
                 className="flex flex-wrap" onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort(byNumber) })}>
                 {DAY_LETTERS.map((day, i) => <ToggleButton key={DAY_NAMES[i]} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
               </ToggleButtonGroup></div>}
@@ -118,9 +118,6 @@ export default function ScheduleEditor({ status, history = [], onClose, onSaved 
           <Button size="sm" variant="secondary" isDisabled={!!problem} onPress={() => { setRulesDraft(candidate); setPerRule(true); }}>Editar por dia e turno</Button>
           {draft.mode !== 'off' && !problem && <p className="text-xs text-muted">{perDay} coleta(s) por dia escolhido.</p>}
         </>}
-        {perDay > 16 && <Alert status="warning"><Alert.Indicator /><Alert.Content>
-          <Alert.Title>Mais de 16 coletas por dia</Alert.Title><Alert.Description>Antes de salvar, atualize o Coletor em todos os computadores da escola.</Alert.Description>
-        </Alert.Content></Alert>}
         {(problem || error) && <Alert status="danger"><Alert.Indicator /><Alert.Content><Alert.Title>{error || problem}</Alert.Title></Alert.Content></Alert>}
       </Modal.Body>
       <Modal.Footer className="flex justify-end gap-2"><Button variant="tertiary" onPress={onClose} isDisabled={saving}>Cancelar</Button>

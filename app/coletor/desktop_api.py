@@ -5,7 +5,7 @@ from .manual_session import ManualSession, SessionError
 from .institutional_access import InstitutionalAccess, AccessDenied
 from .device_provider import DeviceProvider
 from .frequency_runtime import FrequencyRuntime
-from .history import MAX_ENTRIES
+from .history import RECENT_ENTRIES
 from .limits import ACADEMIC_YEAR
 from .protected_storage import StorageError
 from .resume_store import ResumeStore, report_pause_store
@@ -315,13 +315,10 @@ class DesktopApi:
         return result
 
     def get_collector_history(self, after=None):
-        # Everything the log keeps (MAX_ENTRIES events, 30 days at most), so the 24 h
-        # indicators and Registros never miss an older failure. Polls pass the
-        # newest 'at' they have and receive only what came after it.
-        entries = self._collector.recent_history(MAX_ENTRIES)
-        if type(after) in {int, float}:
-            entries = [e for e in entries if e['at'] > after]
-        return {'entries': entries}
+        # The newest RECENT_ENTRIES events (30 days at most), so the 24 h indicators and Registros
+        # never miss an older failure. Polls pass the newest 'at' they have and receive only what
+        # came after it.
+        return {'entries': self._collector.recent_history(RECENT_ENTRIES, after if type(after) in {int, float} else None)}
 
     def save_shared_schedule(self, revision, schedule):
         return self._operational(lambda: self._collector.save_settings(revision, schedule))
@@ -638,17 +635,14 @@ READS = frozenset({'get_collector_status', 'get_collector_history', 'get_local_s
                    'get_manual_session_status'})
 
 
-# Authentication is enforced by Python for every protected command, independently
-# of visibility or state in the webview. Login/status/logout and safe cleanup remain public.
-for _name in ("prepare_manual_login", "get_manual_class_selection_preferences", "discover_manual_classes",
-              "save_manual_class_selection", "open_manual_session", "get_manual_session_status",
-              "get_desktop_status", "hide_window", "set_tray_context", "get_local_settings",
-              "save_theme", "get_collector_history", "save_browser_preference", "save_classes_mode", "save_notifications",
-              "check_for_update"):
-    setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
-
-for _name in ('get_collector_status', 'activate_collector', 'collect_now', 'collect_report_now', 'save_report_schedule', 'pause_collector', 'pause_report',
-              'save_shared_schedule',
-              'save_source_credential', 'forget_source_credential'):
+# Authentication is enforced by Python for every command of the window, independently of visibility
+# or state in the webview. Only these answer before the access is confirmed: login, status, logout
+# and safe cleanup. A new command is protected without being listed anywhere (19/12/2026: it was
+# public until someone added its name to a list).
+PUBLIC = frozenset({'get_startup_snapshot', 'get_institutional_access_status', 'open_institutional_login',
+                    'logout_institutional_access', 'get_local_recovery_status', 'discard_local_pending_collection',
+                    'close_manual_session'})
+for _name in [name for name, method in vars(DesktopApi).items()
+              if callable(method) and not name.startswith('_') and name not in PUBLIC]:
     setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
 

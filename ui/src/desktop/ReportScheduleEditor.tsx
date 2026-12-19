@@ -57,7 +57,7 @@ export default function ReportScheduleEditor({ status, history, onClose, onSaved
             <TimeInput label="Até" value={draft.to} onChange={to => set({ to })} />
           </div>
           <div className="flex flex-col gap-2"><span className="text-sm">Dias</span>
-            <ToggleButtonGroup size="sm" selectionMode="multiple" selectedKeys={editorDays.map(String)} className="flex flex-wrap"
+            <ToggleButtonGroup aria-label="Dias da semana" size="sm" selectionMode="multiple" selectedKeys={editorDays.map(String)} className="flex flex-wrap"
               onSelectionChange={keys => set({ weekdays: [...keys].map(Number).sort(byNumber).map(serverDay) })}>
               {DAY_LETTERS.map((day, i) => <ToggleButton key={DAY_NAMES[i]} id={String(i)} aria-label={DAY_NAMES[i]} className="w-10">{day}</ToggleButton>)}
             </ToggleButtonGroup></div>

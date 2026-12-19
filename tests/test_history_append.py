@@ -1,4 +1,4 @@
-"""History grows by appending one line per event and compacts past the limit."""
+"""History grows by appending one line per event, keeps 30 days in its file and the newest facts in memory."""
 from pathlib import Path
 import sys
 import tempfile
@@ -10,41 +10,61 @@ from coletor.history import CollectorHistory
 
 
 class HistoryAppendTests(unittest.TestCase):
-    def test_appends_without_rewriting_and_compacts_past_the_limit(self):
+    def test_a_month_stays_in_the_file_and_the_newest_facts_in_memory(self):
+        # 19/12/2026: the file stopped at 2000 facts, under three school days of a leading computer.
         with tempfile.TemporaryDirectory() as directory:
             now = [1_800_000_000.0]
             log = CollectorHistory(directory, clock=lambda: now[0])
-            for i in range(module.MAX_ENTRIES + module.COMPACT_SLACK - 1):
-                now[0] += 1; log.record('class-sent', label=f'T{i}', sent=1)
-            lines = log.path.read_text(encoding='utf-8').count('\n')
-            self.assertEqual(lines, module.MAX_ENTRIES + module.COMPACT_SLACK - 1)  # Appended only.
-            now[0] += 1; log.record('collection-finished')
-            now[0] += 1; log.record('collection-finished')
-            lines = log.path.read_text(encoding='utf-8').count('\n')
-            self.assertLessEqual(lines, module.MAX_ENTRIES + 1)  # Compacted once.
-            self.assertEqual(log.recent(1)[0]['kind'], 'collection-finished')
+            total = module.RECENT_ENTRIES + 700
+            for i in range(total):
+                now[0] += 60; log.record('class-sent', label=f'T{i}', sent=1)
+            self.assertEqual(log.path.read_text(encoding='utf-8').count('\n'), total)  # Appended only, nothing dropped.
+            newest = log.recent(module.RECENT_ENTRIES)
+            self.assertEqual((len(newest), newest[0]['label'], newest[-1]['label']), (module.RECENT_ENTRIES, f'T{total - 1}', 'T700'))
+            # The window asks only for what came after the newest it has.
+            self.assertEqual([e['label'] for e in log.recent(module.RECENT_ENTRIES, newest[2]['at'])], [f'T{total - 1}', f'T{total - 2}'])
+            # A new opening reads the file once and holds the same newest facts.
+            again = CollectorHistory(directory, clock=lambda: now[0])
+            self.assertEqual(again.recent(module.RECENT_ENTRIES), newest)
+            reads, read = [], again._read
+            again._read = lambda: (reads.append(1), read())[1]
+            now[0] += 60; again.record('collection-finished'); again.recent(5); again.recent(5)
+            self.assertEqual(reads, [])  # Neither a new fact nor the window's polls read the file again.
 
-    def test_an_oversized_file_is_read_from_its_end(self):
-        # Long incident notices can pass the read limit before the line count asks for a rewrite:
-        # the newest events are the ones read (the start used to be), and a rewrite keeps them.
+    def test_a_file_past_its_ceiling_keeps_the_newest_facts(self):
+        # Long incident notices at every run: the older half goes, never the newest.
         with tempfile.TemporaryDirectory() as directory:
             now = [1_800_000_000.0]
             log = CollectorHistory(directory, clock=lambda: now[0])
+            self.addCleanup(setattr, module, 'MAX_FILE_BYTES', module.MAX_FILE_BYTES)
+            module.MAX_FILE_BYTES = 256 * 1024
             notices = [{'name': 'ALUNA SINTETICA ' + 'X' * 100, 'classLabel': '6A', 'incident': '1',
                         'reason': 'motivo sintetico ' + 'y' * 140, 'sent': False}] * module.MAX_NOTICES
-            lines = 0
-            while not lines or log.path.stat().st_size <= module.MAX_READ_BYTES:
+            lines, largest = 0, 0
+            while lines < 200:
                 now[0] += 1; lines += 1
                 log.record('incidents-sent', sent=lines, notices=notices)
-            self.assertLess(lines, module.MAX_ENTRIES)
+                largest = max(largest, log.path.stat().st_size)
+            self.assertLessEqual(largest, module.MAX_FILE_BYTES)
+            self.assertLess(log.path.read_text(encoding='utf-8').count('\n'), lines)  # The older ones went.
             now[0] += 1; log.record('collection-finished')
             newest = log.recent(3)
             self.assertEqual([e['kind'] for e in newest], ['collection-finished', 'incidents-sent', 'incidents-sent'])
             self.assertEqual(newest[1]['sent'], lines)
-            # A new opening counts the lines it can read and goes on appending after the newest.
+            # A new opening goes on appending after the newest.
             again = CollectorHistory(directory, clock=lambda: now[0])
             now[0] += 1; again.record('activated')
             self.assertEqual([e['kind'] for e in again.recent(2)], ['activated', 'collection-finished'])
+
+    def test_an_unknown_mark_is_known_from_the_whole_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            now = [1_800_000_000.0]
+            log = CollectorHistory(directory, clock=lambda: now[0])
+            log.record('unknown-mark', code='Z', label='TURMA SINTETICA')
+            for i in range(module.RECENT_ENTRIES + 5):
+                now[0] += 60; log.record('class-sent', label='TURMA SINTETICA', sent=1)
+            self.assertEqual(log.unknown_marks(), {'Z'})  # Past what memory holds, still in the file.
+            self.assertEqual(CollectorHistory(directory, clock=lambda: now[0]).unknown_marks(), {'Z'})
 
     def test_survives_a_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,7 +104,7 @@ class HistoryCursorAndRetentionTests(unittest.TestCase):
             self.assertLessEqual(len(rewrites), 2)
             self.assertEqual(log.recent(1)[0]['kind'], 'class-sent')
             # What the window lists never includes a fact past the retention, rewritten or not.
-            self.assertTrue(all(entry['at'] >= now[0] - module.RETENTION_SECONDS for entry in log.recent(module.MAX_ENTRIES)))
+            self.assertTrue(all(entry['at'] >= now[0] - module.RETENTION_SECONDS for entry in log.recent(module.RECENT_ENTRIES)))
 
     def test_facts_older_than_30_days_leave_the_file_itself(self):
         with tempfile.TemporaryDirectory() as directory:

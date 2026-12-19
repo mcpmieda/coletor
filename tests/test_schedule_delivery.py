@@ -94,6 +94,14 @@ class ScheduleDeliveryTests(unittest.TestCase):
         path = self.storage.directory / 'copy-schedule.dpapi'
         self.assertNotIn('DISCIPLINA'.encode(), path.read_bytes())
 
+    def test_a_grid_that_did_not_arrive_is_tried_at_the_next_run(self):
+        self.provider.reject = 'unavailable'
+        self.assertEqual(len(self.run_once()), 1)
+        self.provider.reject = None
+        # Fifteen minutes later, not in an hour.
+        self.assertEqual(len(self.run_once(after=900)), 1)
+        self.assertEqual(self.history('schedule-sent')[0]['sent'], 1)
+
     def test_an_unchanged_grid_is_read_at_most_hourly_and_sent_once_a_day(self):
         self.run_once()
         self.assertEqual(self.run_once(after=1800), [])

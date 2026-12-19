@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Card, Chip, Modal, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import { Button, Card, Modal, ToggleButton, ToggleButtonGroup } from '@heroui/react';
 import { notify } from './foxSay';
 import { CheckCircle2, KeyRound, ListChecks, LogOut, Monitor, Moon, RefreshCw, Sun, Trash2, XCircle } from 'lucide-react';
 import ManualSource from '../components/ManualSource';
@@ -112,7 +112,7 @@ export default function SettingsPage({ state, tray }: Readonly<{ state: ColetorS
           <Card.Description>Com “Todas”, uma turma nova no Smecel entra sozinha na próxima coleta.</Card.Description>
         </Card.Header>
         <Card.Content className="flex flex-col gap-3">
-          <ToggleButtonGroup size="sm" selectionMode="single" disallowEmptySelection selectedKeys={[mode]}
+          <ToggleButtonGroup aria-label="Turmas coletadas" size="sm" selectionMode="single" disallowEmptySelection selectedKeys={[mode]}
             onSelectionChange={k => { const m = String([...k][0]) as 'all' | 'chosen'; if (m !== mode) void pref(api => api.save_classes_mode(m)); }}>
             <ToggleButton id="all">Todas as turmas da escola</ToggleButton>
             <ToggleButton id="chosen">Somente as escolhidas</ToggleButton>
@@ -151,7 +151,7 @@ export default function SettingsPage({ state, tray }: Readonly<{ state: ColetorS
         </Card.Header>
         <Card.Footer>
           {/* Shown at once (saving asks the Ecossistema first) and put back when it was not saved. */}
-          <ToggleButtonGroup size="sm" selectionMode="single" disallowEmptySelection selectedKeys={[prefs?.theme ?? 'system']}
+          <ToggleButtonGroup aria-label="Tema" size="sm" selectionMode="single" disallowEmptySelection selectedKeys={[prefs?.theme ?? 'system']}
             onSelectionChange={k => { const m = String([...k][0]) as ThemeMode, kept = prefs?.theme ?? 'system'; if (m === kept) return;
               paintTheme(m); void pref(api => api.save_theme(m)).then(done => { if (!done) paintTheme(kept); }); }}>
             <ToggleButton id="system"><Monitor size={14} /> Automático</ToggleButton>
@@ -177,7 +177,6 @@ export default function SettingsPage({ state, tray }: Readonly<{ state: ColetorS
             <span className="font-semibold">Coletor</span>
             <span className="text-sm text-muted">{state.version ? `Versão ${state.version} · ` : ''}Ecossistema Escolar</span>
           </div>
-          <Chip size="sm" variant="soft" color={status?.active ? 'success' : 'default'}>{status?.active ? 'Coleta ativa' : 'Coleta desligada'}</Chip>
         </Card.Content>
         <Card.Footer>
           <Button size="sm" variant="secondary" isPending={checking} onPress={() => { void checkUpdate(); }}><RefreshCw size={15} /> Verificar atualizações</Button>

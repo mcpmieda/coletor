@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { CSP, emptiedLanguage, missingHeroStyles } from '../vite.config';
+import { CSP, emptiedLanguage, heroStyles } from '../vite.config';
 import viteConfig from '../vite.config.ts?raw';
 
 test('the built page runs no inline, evaluated or remote code, and loads nothing from outside', () => {
@@ -29,10 +29,14 @@ test('only the languages of React Aria that the window can ask for are built in'
   expect(emptiedLanguage('/ui/src/pt-PT.mjs')).toBe(false);
 });
 
-test('a HeroUI component that reaches the built interface without its stylesheet is named', () => {
-  const sheets = { button: '.button{}.button--primary{}', tabs: '.tabs{}.tabs__list{}', link: 'a.link:hover{}', card: '.card{}.card__header{}' };
-  expect(missingHeroStyles('a={base:"button"};b="tabs__list";c="card card__header"', ['button', 'card'], sheets)).toEqual(['tabs']);
-  expect(missingHeroStyles('a="button button--primary"', ['button'], sheets)).toEqual([]);
-  // A word of the interface's own text is not a component.
-  expect(missingHeroStyles('a="tabstop linked cards"', [], sheets)).toEqual([]);
+test('the HeroUI stylesheets the bundle needs are the components whose classes reached it', () => {
+  expect(heroStyles([
+    'C:\\ui\\node_modules\\@heroui\\styles\\dist\\components\\toggle-button\\toggle-button.styles.js',
+    '/ui/node_modules/@heroui/styles/dist/components/button/button.styles.js',
+    '/ui/node_modules/@heroui/styles/dist/components/button/button.styles.js',
+    // Neither the component's entry nor a module of the interface names a stylesheet.
+    '/ui/node_modules/@heroui/styles/dist/components/card/index.js',
+    '/ui/node_modules/@heroui/react/dist/components/radio/radio.js',
+    '/ui/src/desktop/ui.tsx',
+  ])).toEqual(['button', 'toggle-button']);
 });

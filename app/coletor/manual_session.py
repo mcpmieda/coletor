@@ -201,12 +201,19 @@ class ManualSession:
                 self._state = "preview_ready"
                 return {"session": self._status(), "preview": result}
         except Exception as error:
+            reason = failure_reason(error)
             with self._lock:
                 if generation == self._generation:
                     self._catalog = None
                     self._state = "awaiting_user"
+            # The worker closed itself (its answer never came, or its browser is gone): the session
+            # lets go of it, so the list is read again in a new browser. Kept, every later read met
+            # the dead one and the run stopped at the first slow diary (19/12/2026).
+            if reason in {"worker-timeout", "browser-closed"}:
+                try: self._fail_current(generation, driver)
+                except Exception: pass  # Its files still held: the next run finishes that cleanup.
             raise SessionError("A turma não passou pela revalidação da lista e do diário. Carregue as turmas novamente; a seleção salva foi preservada.",
-                               failure_reason(error)) from None
+                               reason) from None
 
     def _status(self):
         return {"generation": self._generation, "state": self._state,

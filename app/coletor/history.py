@@ -5,7 +5,10 @@ counts. Never student names, marks, diaries, credentials or server payloads, wit
 exception (owner decision 05/11/2026): an incident the Smecel shows out of shape is named
 by its student, class, number and reason, so the school can find and fix it in the Smecel.
 Never the incident's text. At most MAX_NOTICES per event.
-Entries older than 30 days, and anything beyond the last 2000, are dropped.
+
+The file keeps 30 days. The newest RECENT_ENTRIES are held in memory: the window asks for them at
+every poll, and reading the file again each time cost a whole parse (19/12/2026). Until then the
+file itself stopped at 2000 events, which a leading computer filled in under three school days.
 """
 import json
 import re
@@ -18,12 +21,17 @@ import time
 from .local_settings import user_settings_directory
 
 RETENTION_SECONDS = 30 * 24 * 60 * 60
-MAX_ENTRIES = 2000
-COMPACT_SLACK = 500  # Appended lines tolerated before rewriting the file.
+# What the window is given and this program keeps in memory (HISTORY_LIMIT in ui/src/collector.ts).
+RECENT_ENTRIES = 2000
 RETENTION_COMPACT_SECONDS = 3600  # Facts past the retention leave the disk at most this late.
-MAX_READ_BYTES = 2 * 1024 * 1024
+# The file's own ceiling: 30 school days of a leading computer are under 1 MB, and past this (long
+# incident notices at every run) the older half goes.
+MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_NOTICES = 20
 KINDS = {'activated', 'paused', 'resumed', 'collection-started', 'class-sent', 'collection-finished',
+         # The classes of a run whose diary was the same, in one fact (sent: how many classes; students:
+         # theirs; readMs: all their readings). Until 19/12/2026 each one was a class-sent of its own.
+         'classes-unchanged',
          'failure', 'superseded', 'late-start', 'login-retry', 'login-catch-up', 'late-cancelled', 'queue-quarantined', 'queue-expired', 'queue-restored', 'collection-stopped', 'unknown-mark',
          # The school's weekly grid went to the Ecossistema (sent: how many classes changed).
          'schedule-sent',
@@ -65,29 +73,42 @@ class CollectorHistory:
         self.path = (Path(directory) if directory is not None else user_settings_directory()) / 'collector-history.jsonl'
         self._clock = clock
         self._lock = threading.Lock()
-        self._lines = None  # Lines in the file, counted once, then tracked.
+        self._recent = None  # The newest RECENT_ENTRIES of the file, oldest first; read once, then tracked.
+        self._size = 0  # Bytes in the file.
         self._oldest = self._last = None  # Oldest and newest 'at' in the file.
+        self._marks = set()  # The unknown Smecel marks the file names (unknown_marks).
         self._compacted = None  # When this opening last rewrote the file.
 
     def _read(self):
+        """(every fact of the file, oldest first; its size in bytes)."""
         try:
-            if self.path.is_symlink(): return []
+            if self.path.is_symlink(): return [], 0
             with self.path.open('rb') as file:
-                # Past the limit (long incident notices), the newest part is the one read: reading the
-                # start would show old events as the latest and drop the new ones at the next rewrite.
-                cut = file.seek(0, 2) > MAX_READ_BYTES
-                file.seek(-MAX_READ_BYTES if cut else 0, 2 if cut else 0)
-                raw = file.read(MAX_READ_BYTES)
-        except OSError: return []
+                # Past the ceiling the newest part is the one read: reading the start would show
+                # old events as the latest and drop the new ones at the next rewrite.
+                size = file.seek(0, 2)
+                cut = size > MAX_FILE_BYTES
+                file.seek(-MAX_FILE_BYTES if cut else 0, 2 if cut else 0)
+                raw = file.read(MAX_FILE_BYTES)
+        except OSError: return [], 0
         entries = []
         for line in raw.decode('utf-8', 'ignore').splitlines()[1 if cut else 0:]:  # A cut first line is no event.
             try: value = json.loads(line)
             except ValueError: continue
             if isinstance(value, dict) and value.get('kind') in KINDS and type(value.get('at')) in {int, float}:
                 entries.append(value)
-        return entries
+        return entries, size
 
-    def record(self, kind, *, code=None, label=None, sent=None, unresolved=None, conflicts=None,
+    def _load(self):
+        """Called with self._lock held, before the first fact is read or written."""
+        if self._recent is not None: return
+        entries, self._size = self._read()
+        self._recent = entries[-RECENT_ENTRIES:]
+        self._oldest = min((e['at'] for e in entries), default=None)
+        self._last = max((e['at'] for e in entries), default=None)
+        self._marks = {e.get('code') for e in entries if e['kind'] == 'unknown-mark'}
+
+    def record(self, kind, *, code=None, label=None, sent=None, unresolved=None, conflicts=None, students=None,
                read_ms=None, send_ms=None, unchanged=None, notices=None, reason=None):
         """Append one fact; a failure to write never interrupts collection."""
         if kind not in KINDS: return
@@ -96,11 +117,10 @@ class CollectorHistory:
         # What exactly failed (owner request 05/11/2026): a short code of manual_session.REASONS.
         if isinstance(reason, str) and re.fullmatch(r'[a-z-]{1,40}', reason): entry['reason'] = reason
         if isinstance(label, str) and label: entry['label'] = ' '.join(label.split())[:120]
-        for key, value in (('sent', sent), ('unresolved', unresolved), ('conflicts', conflicts),
+        for key, value in (('sent', sent), ('unresolved', unresolved), ('conflicts', conflicts), ('students', students),
                            ('readMs', read_ms), ('sendMs', send_ms)):
             if type(value) is int and value >= 0: entry[key] = value
-        # A class's diary was the same as last sent: no diary went (the run's single message, or the
-        # class's short one).
+        # A class's diary was the same as last sent and went by its own short message.
         if unchanged is True: entry['unchanged'] = True
         # Incidents the Smecel shows out of shape (incidents-sent only): who, where, which and why.
         if kind == 'incidents-sent':
@@ -111,48 +131,61 @@ class CollectorHistory:
         """Writes the entry with its own 'at'; an error writing is left silent."""
         with self._lock:
             try:
-                # O(1) per event: append one line. The whole file is rewritten
-                # only when it has grown well past the limit (compaction).
-                if self._lines is None:
-                    existing = self._read()
-                    self._lines = len(existing)
-                    self._oldest = min((e['at'] for e in existing), default=None)
-                    self._last = max((e['at'] for e in existing), default=None)
+                self._load()
                 # Strictly increasing 'at' (1 ms apart at least): the window asks
                 # for events after the newest it has, so two facts recorded in
                 # the same millisecond must never share a timestamp.
                 at = round(self._clock(), 3)
                 if self._last is not None and at <= self._last: at = round(self._last + 0.001, 3)
-                entry['at'] = self._last = at
-                if self._oldest is None: self._oldest = at
+                entry['at'] = at
+                line = (json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
                 cutoff = self._clock() - RETENTION_SECONDS
-                # Compact when the file grew past the limit OR holds anything
-                # older than the retention: old facts leave the disk, not just the view.
-                stale = self._oldest < cutoff and (self._compacted is None
-                                                   or self._clock() - self._compacted >= RETENTION_COMPACT_SECONDS)
-                if self._lines < MAX_ENTRIES + COMPACT_SLACK and not stale and not self.path.is_symlink():
-                    self.path.parent.mkdir(parents=True, exist_ok=True)
-                    with self.path.open('a', encoding='utf-8', newline='\n') as file:
-                        file.write(json.dumps(entry, ensure_ascii=False, separators=(',', ':')) + '\n')
-                    self._lines += 1
-                    return
-                kept = [e for e in self._read() if e['at'] >= cutoff][-(MAX_ENTRIES - 1):]
-                kept.append(entry)
-                self._compacted = self._clock()
-                self._lines = len(kept)
-                self._oldest = kept[0]['at']
+                # O(1) per event: append one line. The whole file is rewritten only when it holds
+                # something older than the retention (old facts leave the disk, not just the view),
+                # at most hourly, or when it passed its ceiling.
+                stale = self._oldest is not None and self._oldest < cutoff and (
+                    self._compacted is None or self._clock() - self._compacted >= RETENTION_COMPACT_SECONDS)
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                fd, name = tempfile.mkstemp(prefix='.history-', suffix='.tmp', dir=self.path.parent)
-                try:
-                    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as file:
-                        file.writelines(json.dumps(e, ensure_ascii=False, separators=(',', ':')) + '\n' for e in kept)
-                    os.replace(name, self.path)
-                finally: Path(name).unlink(missing_ok=True)
+                if not stale and self._size + len(line) <= MAX_FILE_BYTES and not self.path.is_symlink():
+                    with self.path.open('ab') as file:
+                        file.write(line)
+                    self._size += len(line)
+                else:
+                    self._rewrite(cutoff, line)
+                self._last = at
+                if self._oldest is None: self._oldest = at
+                self._recent.append(entry)
+                del self._recent[:-RECENT_ENTRIES]
+                if entry['kind'] == 'unknown-mark': self._marks.add(entry.get('code'))
             except OSError:
                 pass
 
-    def recent(self, limit=100):
+    def _rewrite(self, cutoff, line):
+        """The file again with what is within the retention and under the ceiling, then the new line."""
+        kept = [json.dumps(e, ensure_ascii=False, separators=(',', ':')).encode('utf-8') + b'\n'
+                for e in self._read()[0] if e['at'] >= cutoff]
+        while kept and sum(map(len, kept)) + len(line) > MAX_FILE_BYTES // 2:
+            del kept[:max(1, len(kept) // 2)]
+        self._compacted = self._clock()
+        fd, name = tempfile.mkstemp(prefix='.history-', suffix='.tmp', dir=self.path.parent)
+        try:
+            with os.fdopen(fd, 'wb') as file:
+                file.writelines([*kept, line])
+            os.replace(name, self.path)
+        finally: Path(name).unlink(missing_ok=True)
+        self._size = sum(map(len, kept)) + len(line)
+        self._oldest = json.loads(kept[0])['at'] if kept else None
+
+    def recent(self, limit=100, after=None):
+        """The newest facts within the retention, newest first; only those after `after` when given."""
         with self._lock:
+            self._load()
             cutoff = self._clock() - RETENTION_SECONDS
-            entries = [e for e in self._read() if e['at'] >= cutoff]
+            entries = [e for e in self._recent if e['at'] >= cutoff and (after is None or e['at'] > after)]
         return list(reversed(entries[-limit:]))
+
+    def unknown_marks(self):
+        """The unknown Smecel marks already named in the file: each is logged once."""
+        with self._lock:
+            self._load()
+            return set(self._marks)

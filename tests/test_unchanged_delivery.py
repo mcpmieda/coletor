@@ -6,7 +6,9 @@ import tempfile
 import unittest
 
 from coletor.device_provider import FrequencyError
-from coletor.frequency_runtime import LEASE_SECONDS, FrequencyRuntime
+from coletor.manual_session import SessionError
+from coletor.frequency_runtime import FrequencyRuntime
+from coletor.runtime_core import LEASE_SECONDS
 from coletor.protected_storage import ProtectedStorage
 
 from test_frequency_runtime import DEVICE, Access, Provider, Source, SyntheticCrypto, preview
@@ -73,12 +75,13 @@ class UnchangedDeliveryTests(unittest.TestCase):
 
     def test_the_history_tells_a_short_message_from_a_whole_diary(self):
         # Newest first.
-        sent = lambda: [e for e in self.runtime.recent_history(50) if e['kind'] == 'class-sent']
+        sent = lambda: [e for e in self.runtime.recent_history(50) if e['kind'] in ('class-sent', 'classes-unchanged')]
         self.run_once()
         self.assertNotIn('unchanged', sent()[0])
         self.provider.now += 3600
         self.run_once()
-        self.assertIs(sent()[0]['unchanged'], True)
+        # The run's unchanged classes are one fact: how many, their students and the reading time.
+        self.assertEqual((sent()[0]['kind'], sent()[0]['sent'], sent()[0]['students']), ('classes-unchanged', 1, 1))
         # The server could not confirm it, so the whole diary went: not "sem alteração".
         self.provider.now += 3600
         self.provider.forget = True
@@ -185,6 +188,75 @@ class UnchangedDeliveryTests(unittest.TestCase):
         self.provider.now += 3600
         self.assertEqual(self.run_once(), ['collect'])
 
+
+
+class TwoClassProvider(CopyProvider):
+    def frequency_request(self, payload):
+        value = super().frequency_request(payload)
+        if payload['operation'] == 'status':
+            value['classes'] = [{'classId': 10 + n, 'sourceClassLabel': f'TURMA SINTÉTICA {letter}', 'shift': 'matutino',
+                                 'revision': self.revision} for n, letter in enumerate('AB')]
+        return value
+
+
+class TwoClassSource(Source):
+    failing = None  # The reason the second class's diary cannot be read.
+    failed = False
+    down = False  # The Smecel went down with that diary: the class list cannot be read again.
+
+    def operational_catalog(self, storage):
+        if self.down and self.failed: raise SessionError('SOURCE_READ_FAILED', 'network')
+        classes = [{'class_id': f'1333{n}', 'name': f'TURMA SINTÉTICA {letter}', 'shift': 'matutino'} for n, letter in enumerate('AB', 1)]
+        return {'selected_class_ids': [c['class_id'] for c in classes], 'unavailable_class_ids': [],
+                'catalog': {'scope': {'year': 2026}, 'classes': classes}}
+
+    def operational_capture(self, class_id):
+        self.reads += 1
+        if self.failing and class_id == '13332':
+            self.failed = True
+            raise SessionError('SOURCE_READ_FAILED', self.failing)
+        value = preview()
+        value['snapshot']['class_id'] = class_id
+        if class_id == '13332':
+            for student in value['snapshot']['students']: student['original_class'] = 'TURMA SINTÉTICA B'
+        return value
+
+
+class LastClassFailsTests(unittest.TestCase):
+    """The run's single message does not depend on what happens to the last class (19/12/2026)."""
+    run_once = UnchangedDeliveryTests.run_once
+
+    def setUp(self):
+        UnchangedDeliveryTests.setUp(self)
+        self.provider.__class__, self.source.__class__ = TwoClassProvider, TwoClassSource
+
+    def said(self, reason):
+        self.run_once()
+        self.provider.now += 3600
+        self.source.failing = reason
+        start, before = len(self.provider.requests), len(self.runtime.recent_history(500))
+        result = self.runtime.collect()
+        history = self.runtime.recent_history(500)
+        return (result['code'], [r['operation'] for r in self.provider.requests[start:] if r['operation'].startswith(('collect', 'classes'))],
+                [e['kind'] for e in history[:len(history) - before]])
+
+    def test_a_last_diary_that_cannot_be_read_leaves_the_other_classes_confirmed(self):
+        code, sent, kinds = self.said('diary-structure')
+        self.assertEqual((code, sent), ('SOURCE_READ_FAILED', ['classes-unchanged']))
+        self.assertIn('classes-unchanged', kinds)
+        self.assertIn('class-failed', kinds)
+
+    def test_a_smecel_that_goes_down_mid_run_leaves_the_classes_already_read_confirmed(self):
+        self.source.down = True
+        _, sent, kinds = self.said('diary-structure')
+        self.assertEqual(sent, ['classes-unchanged'])
+        self.assertIn('classes-unchanged', kinds)
+
+    def test_a_last_diary_slow_twice_leaves_the_other_classes_confirmed(self):
+        code, sent, kinds = self.said('smecel-timeout')
+        self.assertEqual((code, sent), ('SOURCE_READ_FAILED', ['classes-unchanged']))
+        self.assertEqual(self.source.reads, 2 + 3)  # The slow diary was read again at the end of the run.
+        self.assertIn('classes-unchanged', kinds)
 
 
 class IncidentDeliveryTests(unittest.TestCase):

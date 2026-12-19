@@ -11,8 +11,12 @@ from unittest.mock import Mock, patch
 
 from coletor.device_provider import FrequencyError
 from coletor.local_copy import content_hash
-import coletor.frequency_runtime as frequency_runtime
-from coletor.frequency_runtime import FrequencyRuntime, collection_payload, lessons_per_day, validate_schedule
+from zoneinfo import ZoneInfo
+
+from coletor import agenda as agenda_rules, runtime_core
+from coletor.agenda import validate_schedule
+from coletor.diary import collection_payload, lessons_per_day
+from coletor.frequency_runtime import FrequencyRuntime
 from coletor.institutional_access import AccessDenied
 from coletor.protected_storage import Dpapi, ProtectedStorage, StorageError
 from coletor.instance_lock import CollectorInstance
@@ -186,7 +190,7 @@ class RuntimeTests(unittest.TestCase):
         for stop in (self.runtime.shutdown, lambda: self.runtime.cancel(pause=True)):
             self.runtime._acquire(self.runtime._fresh(), force=True)
             self.provider.requests.clear()
-            self.provider.now += frequency_runtime.LEASE_SECONDS
+            self.provider.now += runtime_core.LEASE_SECONDS
             stop()
             self.assertEqual([r['operation'] for r in self.provider.requests], [])
             self.provider.now += 1
@@ -530,7 +534,7 @@ class RuntimeTests(unittest.TestCase):
 
         self.provider.frequency_request = transient
         self.source.on_capture = lambda: time.sleep(0.12)
-        with patch.object(frequency_runtime.threading, 'Event', QuickEvent):
+        with patch.object(threading, 'Event', QuickEvent):
             result = self.runtime.collect()
         self.assertTrue(failures)
         self.assertEqual(result['state'], 'ready')
@@ -569,7 +573,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.source.reads, 0)
 
     def test_expired_capture_gets_new_lease_before_first_attempt(self):
-        self.source.on_capture = lambda: setattr(self.provider, 'now', NOW + frequency_runtime.LEASE_SECONDS + 10)
+        self.source.on_capture = lambda: setattr(self.provider, 'now', NOW + runtime_core.LEASE_SECONDS + 10)
         self.assertEqual(self.runtime.collect()['state'], 'ready')
         payload = next(p for p in self.provider.requests if p['operation'] == 'collect')
         # The run's concession, then the one of the diary to send (asked after the read since 19/12/2026).
@@ -580,10 +584,10 @@ class RuntimeTests(unittest.TestCase):
             def wait(self, timeout=None): return super().wait(None if timeout is None else min(timeout, 0.02))
 
         def slow_capture():
-            self.provider.now = NOW + frequency_runtime.LEASE_SECONDS + 10  # The grant lapses mid-capture.
+            self.provider.now = NOW + runtime_core.LEASE_SECONDS + 10  # The grant lapses mid-capture.
             time.sleep(0.3)                # Heartbeat thread runs several times.
         self.source.on_capture = slow_capture
-        with patch.object(frequency_runtime.threading, 'Event', QuickEvent):
+        with patch.object(threading, 'Event', QuickEvent):
             result = self.runtime.collect()
         self.assertEqual(result['state'], 'ready')
         payload = next(p for p in self.provider.requests if p['operation'] == 'collect')
@@ -606,7 +610,7 @@ class RuntimeTests(unittest.TestCase):
         lease_request_started = self.provider.now
         self.runtime._acquire(status)
         self.assertEqual(self.runtime._lease['fencingToken'], 1)
-        self.assertEqual(self.runtime._lease['deadline'], lease_request_started + frequency_runtime.LEASE_SECONDS - 2)
+        self.assertEqual(self.runtime._lease['deadline'], lease_request_started + runtime_core.LEASE_SECONDS - 2)
         self.assertGreater(self.runtime._lease['deadline'], self.provider.now)
 
     def test_stale_status_must_not_reuse_an_expired_own_lease(self):
@@ -1050,15 +1054,15 @@ class RuntimeTests(unittest.TestCase):
     def test_quiet_away_from_the_agenda(self):
         # Issue #1426, 6B: away from the agenda the 30 s check waits for the 15 min refresh.
         agenda = schedule()
-        weekday = (datetime.fromtimestamp(NOW, frequency_runtime.ZoneInfo('America/Bahia')).weekday() + 1) % 7
-        wall = datetime.fromtimestamp(NOW + 3 * 3600, frequency_runtime.ZoneInfo('America/Bahia')).strftime('%H:%M')
+        weekday = (datetime.fromtimestamp(NOW, ZoneInfo('America/Bahia')).weekday() + 1) % 7
+        wall = datetime.fromtimestamp(NOW + 3 * 3600, ZoneInfo('America/Bahia')).strftime('%H:%M')
         rule = next(r for r in agenda['rules'] if r['weekday'] == weekday and r['shift'] == 'matutino')
         rule.update(enabled=True, times=[wall])
         self.runtime._status = {'settings': {'schedule': agenda, 'reportSchedule': None}}
         self.runtime._status_at = NOW
         self.assertTrue(self.runtime._quiet(NOW + 60))
         # The refresh is due: one check, however far the agenda is.
-        self.assertFalse(self.runtime._quiet(NOW + frequency_runtime.QUIET_REFRESH_SECONDS))
+        self.assertFalse(self.runtime._quiet(NOW + agenda_rules.QUIET_REFRESH_SECONDS))
         # Ten minutes before a time, and five after it, every 30 s again.
         self.runtime._status_at = NOW + 3 * 3600 - 700
         self.assertTrue(self.runtime._quiet(NOW + 3 * 3600 - 610))
@@ -1066,8 +1070,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(self.runtime._quiet(NOW + 3 * 3600 + 290))
         # A report time counts as much as a collection time.
         report = {'timezone': 'America/Bahia', 'enabled': True, 'every': 30, 'from': wall, 'to': wall, 'weekdays': [weekday]}
-        self.assertTrue(frequency_runtime.agenda_near(None, report, NOW + 3 * 3600 - 60))
-        self.assertFalse(frequency_runtime.agenda_near(None, report, NOW))
+        self.assertTrue(agenda_rules.agenda_near(None, report, NOW + 3 * 3600 - 60))
+        self.assertFalse(agenda_rules.agenda_near(None, report, NOW))
         # Something waiting (a slot that found a run going on) never waits for the refresh.
         self.runtime._status_at = NOW
         self.runtime._pending_slots = {('2026-01-01', 'matutino', wall)}
@@ -1145,13 +1149,13 @@ class RuntimeTests(unittest.TestCase):
     def test_a_status_without_the_last_school_day_never_ends_the_year(self):
         # No calendar marked, or an Ecossistema from before: the agenda as it always was.
         status = {'settings': {'schedule': schedule(), 'reportSchedule': None}}
-        self.assertFalse(frequency_runtime.year_over(status, NOW))
-        self.assertFalse(frequency_runtime.year_over({**status, 'lastSchoolDay': None}, NOW))
-        self.assertEqual(frequency_runtime.agendas(status, NOW), (status['settings']['schedule'], None))
+        self.assertFalse(agenda_rules.year_over(status, NOW))
+        self.assertFalse(agenda_rules.year_over({**status, 'lastSchoolDay': None}, NOW))
+        self.assertEqual(agenda_rules.agendas(status, NOW), (status['settings']['schedule'], None))
         # After the year the frequency's agenda is void; the student report keeps its own.
         report = {'timezone': 'America/Bahia', 'enabled': True, 'every': 30, 'from': '08:00', 'to': '09:00', 'weekdays': [1]}
         over = {'settings': {**status['settings'], 'reportSchedule': report}, 'lastSchoolDay': '2026-01-05'}
-        self.assertEqual(frequency_runtime.agendas(over, NOW), (None, report))
+        self.assertEqual(agenda_rules.agendas(over, NOW), (None, report))
         # A day that is not a date is no status at all.
         self.provider.last_school_day = '15/12/2026'
         with self.assertRaises(FrequencyError): self.runtime._fresh()
@@ -1329,7 +1333,7 @@ class RuntimeTests(unittest.TestCase):
         self.runtime.refresh()
         self.assertEqual(self.provider.requests[before:], [])
         self.runtime.refresh(force=True)  # After a change made here, the answer is always fresh.
-        self.provider.now += frequency_runtime.CHECK_SECONDS
+        self.provider.now += runtime_core.CHECK_SECONDS
         self.runtime.refresh()
         self.assertEqual([r['operation'] for r in self.provider.requests[before:]], ['status', 'status'])
 

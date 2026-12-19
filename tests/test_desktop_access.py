@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from unittest.mock import Mock
-from coletor.desktop_api import DesktopApi
+from coletor.desktop_api import PUBLIC, DesktopApi
 from coletor.institutional_access import AccessDenied
 from synthetic_access import SyntheticAccess
 
@@ -26,6 +26,13 @@ class DesktopAccessTests(unittest.TestCase):
                 self.assertNotIn('private-password', str(result))
             api._manual_session.prepare_login.assert_not_called()
             api._settings.update.assert_not_called()
+
+    def test_every_command_of_the_window_is_protected_unless_it_is_listed_as_public(self):
+        commands = {name for name, method in vars(DesktopApi).items() if callable(method) and not name.startswith('_')}
+        unguarded = {name for name in commands if not hasattr(getattr(DesktopApi, name), '__wrapped__')}
+        self.assertEqual(unguarded, PUBLIC)
+        # A command added tomorrow is one of the protected without anyone listing it.
+        self.assertGreater(len(commands - PUBLIC), 20)
 
     def test_new_pairing_waits_until_all_old_receipts_are_reconciled(self):
         with tempfile.TemporaryDirectory() as directory:

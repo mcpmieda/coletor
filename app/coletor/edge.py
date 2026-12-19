@@ -110,12 +110,14 @@ class Edge:
 
     def _read(self, pipe):
         """The pipe's reader thread: each NUL-ended message goes to the event loop, in order."""
-        rest = b""
+        pieces = []  # Of the message still arriving, joined once when its NUL comes: a diary is megabytes.
         try:
             while block := os.read(pipe, 1 << 16):
-                *whole, rest = (rest + block).split(b"\0")
+                *whole, rest = block.split(b"\0")
                 for message in whole:
-                    self._loop.call_soon_threadsafe(self._message, message)
+                    self._loop.call_soon_threadsafe(self._message, b"".join((*pieces, message)))
+                    pieces.clear()
+                pieces.append(rest)
         except (OSError, RuntimeError):
             pass
         finally:

@@ -3,7 +3,7 @@ from datetime import datetime
 import unittest
 from zoneinfo import ZoneInfo
 
-from coletor.frequency_runtime import QUIET_REFRESH_SECONDS, missed_new_slots
+from coletor.agenda import QUIET_REFRESH_SECONDS, missed_new_slots
 
 ZONE = ZoneInfo('America/Bahia')
 

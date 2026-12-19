@@ -34,6 +34,8 @@ export interface CollectorStatus {
 }
 export interface HistoryEntry {
   at: number; kind: string; code?: string; label?: string; sent?: number; unresolved?: number; conflicts?: number;
+  /** classes-unchanged: the students of the run's classes whose diary was the same (sent: how many classes). */
+  students?: number;
   /** class-sent: the diary was the same as last sent, so no diary went.
    *  incidents-sent: no incident was new or edited, so none went (sent: how many were read). */
   unchanged?: boolean;
@@ -44,7 +46,7 @@ export interface HistoryEntry {
   reason?: string; readMs?: number; sendMs?: number;
 }
 interface IncidentNotice { name: string; classLabel: string; incident: string; reason: string; sent: boolean }
-/** How many events the Coletor keeps in its local history (MAX_ENTRIES in app/coletor/history.py). */
+/** How many events the Coletor keeps in its local history (RECENT_ENTRIES in app/coletor/history.py). */
 export const HISTORY_LIMIT = 2000;
 export const COLLECTOR_CODES: Record<string, string> = {
   'lease-busy': 'Outro computador está coletando. Este fica de reserva.',

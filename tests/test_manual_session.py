@@ -14,7 +14,7 @@ from test_class_catalog import observed
 from coletor.class_catalog import catalog_from_observation, list_url
 from coletor.demo import build_fixture
 from coletor.manual_session import ManualSession, SessionError, allowed_request, captured_preview, matches_source, source_url
-from coletor.manual_worker import BrowserWorker, worker_environment
+from coletor.manual_worker import BrowserWorker, WorkerError, worker_environment
 
 
 def raw_fixture():
@@ -154,6 +154,66 @@ class ManualSessionTests(unittest.TestCase):
         self.assertEqual(self.session.status()["state"], "closed")
         self.assertIsNone(self.session.status()["scope"])
         self.assertTrue(self.driver.closed)
+
+    def test_a_session_folder_left_by_a_cut_run_is_removed_a_day_later(self):
+        import os, time
+        import coletor.manual_worker as worker
+        parent = Path(self.directory.name) / "coletor-sessions"
+        old, recent = parent / "old", parent / "recent"
+        for folder in (old, recent): (folder / "profile").mkdir(parents=True)
+        stale = time.time() - worker.STALE_SESSION_SECONDS - 60
+        os.utime(old, (stale, stale))
+        with patch("tempfile.tempdir", self.directory.name):
+            with worker.session_folder() as made:
+                # Another Coletor's session of now stays; the new one is the Coletor's own too.
+                self.assertEqual((old.exists(), recent.exists(), Path(made).parent), (False, True, parent))
+
+    def test_a_page_read_ends_by_itself_before_the_answer_s_limit(self):
+        import contextlib, io
+        import coletor.manual_worker as worker
+        # The limit that closes the browser comes after the read's own, for each page read.
+        for read in (worker.SCHEDULE_READ_SECONDS, worker.INCIDENTS_READ_SECONDS + worker.READ_GRACE_SECONDS, worker.REPORT_READ_SECONDS):
+            self.assertLess(worker.PAGE_TIMEOUT_MS // 1000 + read, worker._answer_seconds(read))
+        class Page:
+            url = "https://www.smecel.com.br/sistema/escola/ocorrencias.php?ano=2026"
+            async def goto(self, target): pass
+        class Edge: page = Page()
+        source = worker._SourcePage(Edge())
+        async def never(): await asyncio.sleep(60)
+        said = io.StringIO()
+        async def read():
+            # As the worker's own loop: a slow Smecel is an answer, and the browser stays.
+            source._answer = lambda command: source.read_page(Page.url, lambda url: True, never, "incidents_unavailable", 0.05)
+            with contextlib.redirect_stdout(said): await source.answer({})
+        asyncio.run(read())
+        self.assertEqual(json.loads(said.getvalue()), {"error": "smecel-timeout"})
+
+    def test_a_worker_that_closed_itself_is_replaced_at_the_next_read(self):
+        made = []
+        class Dying(Driver):
+            """As BrowserWorker: the answer to a diary times out, the worker closes itself and every
+            later command finds it closed."""
+            def __init__(self): super().__init__(); self.dead = False; made.append(self)
+            def discover(self, year):
+                if self.dead: raise WorkerError("session_closed", "browser-closed")
+                return super().discover(year)
+            def capture_selected(self, class_id, year, context_key):
+                if len(made) > 1: return self.payload
+                self.dead = True
+                raise WorkerError("session_timeout", "worker-timeout")
+            def login(self, email, password): return True
+        class Storage:
+            def load_credential(self): return {"email": "synthetic@example.invalid", "password": "synthetic"}
+            def load_session(self): return None
+        session = ManualSession(Dying, self.directory.name)
+        catalog = session.operational_catalog(Storage())
+        with self.assertRaises(SessionError) as failed:
+            session.operational_capture(catalog["selected_class_ids"][0])
+        self.assertEqual(failed.exception.reason, "worker-timeout")
+        self.assertTrue(made[0].closed)
+        # What the run does next (FrequencyRun._read_failed): the list again, in a new browser.
+        self.assertEqual(session.operational_catalog(Storage())["selected_class_ids"], catalog["selected_class_ids"])
+        self.assertEqual(len(made), 2)
 
     def test_cancel_before_browser_launch_prevents_network(self):
         worker = BrowserWorker()
