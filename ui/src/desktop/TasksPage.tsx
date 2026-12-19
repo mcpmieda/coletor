@@ -32,7 +32,10 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
   const draft = useMemo(() => fromShared(schedule), [schedule]);
   // From the agenda exactly as saved: per-day or per-shift times made in the
   // Ecossistema are not collapsed into the editor's summary.
-  const next = status?.active && !status.localPaused && !status.settings?.paused ? nextSharedRun(schedule, new Date(nowMs)) : null;
+  // After the school year the frequency starts only by its button (owner decision 19/12/2026); the
+  // student report keeps its agenda.
+  const yearOver = status?.yearOver === true;
+  const next = status?.active && !status.localPaused && !status.settings?.paused && !yearOver ? nextSharedRun(schedule, new Date(nowMs)) : null;
   const collecting = status?.state === 'collecting';
   // From the click on (owner request 29/10/2026): the button goes and the bar shows at once, while
   // the Coletor still signs in to the Smecel and reads the class list ("Preparando").
@@ -102,7 +105,7 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
       <div className="grid grid-cols-4 gap-3">
         <Stat label="Turmas coletadas" value={classes} icon={<School size={20} />} />
         {nowStat(status, running)}
-        <Stat label="Próxima coleta" value={fmtCountdown(next, nowMs)} icon={<CalendarClock size={20} />} />
+        <Stat label="Próxima coleta" value={yearOver ? 'Ano encerrado' : fmtCountdown(next, nowMs)} icon={<CalendarClock size={20} />} />
         <Stat label="Falhas nas últimas 24 h" value={errors24h} icon={<ShieldCheck size={20} />} />
       </div>
 
@@ -120,6 +123,11 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
         onSaved={saved => { setStatus(saved); setEditing(false); void refresh(); }} />}
     </div>
   );
+}
+
+/** When the frequency runs next by its agenda; after the school year, only its button starts it. */
+function nextText(status: Status | null, target: Date | null, nowMs: number): string {
+  return status?.yearOver ? 'ano letivo encerrado, só pelo botão' : fmtCountdown(target, nowMs);
 }
 
 function codeAlertStatus(code: string): 'default' | 'warning' | 'danger' {
@@ -217,7 +225,7 @@ function FrequencyCard({ status, running, reportRunning, collecting, busy, crede
         {running ? frequencyProgress(status, collecting) : (
           <div className="flex flex-wrap items-center gap-x-6 gap-y-1 pl-14 text-xs text-muted">
             <span className="flex items-center gap-1.5"><CalendarDays size={14} /> {schedule ? scheduleText(draft) : 'Agenda ainda não configurada'}</span>
-            <span>Próxima: <span className="tabular-nums text-foreground">{fmtCountdown(next, nowMs)}</span></span>
+            <span>Próxima: <span className="tabular-nums text-foreground">{nextText(status, next, nowMs)}</span></span>
             <span className="flex min-w-0 items-center gap-2">
               Última: <StatusChip status={last?.status} />
               {last && <span className="truncate" title={runSummary(last)}>{fmtDate(last.started)} · {runSummary(last)}</span>}
