@@ -1,5 +1,7 @@
-"""A class's diary goes whole only when it changed (owner decision 22/10/2026)."""
+"""A class's diary goes whole only when it changed (owner decision 22/10/2026), and of the year's
+incidents only the new and the edited ones go (owner decision 19/12/2026)."""
 import copy
+import json
 import tempfile
 import unittest
 
@@ -129,6 +131,94 @@ class UnchangedDeliveryTests(unittest.TestCase):
         self.storage.enable()
         self.provider.now += 3600
         self.assertEqual(self.run_once(), ['collect'])
+
+
+
+class IncidentDeliveryTests(unittest.TestCase):
+    setUp = UnchangedDeliveryTests.setUp
+
+    def _incident_runs(self, *readings):
+        """Each reading in its own run: (the incident-collect of the run or None, its history entry)."""
+        runs = []
+        for reading in readings:
+            self.source.operational_incidents = lambda year, reading=reading: reading
+            self.provider.requests.clear()
+            self.assertEqual(self.runtime.collect()['state'], 'ready')
+            sent = [r for r in self.provider.requests if r['operation'] == 'incident-collect']
+            self.assertLessEqual(len(sent), 1)
+            runs.append((sent[0] if sent else None,
+                         next(e for e in self.runtime.recent_history(50) if e['kind'] == 'incidents-sent')))
+            self.provider.now += 900
+        return runs
+
+    @staticmethod
+    def _incident_reading(*students, complete=True):
+        """students: (Smecel id, {incident id: description}), every one in the class linked in the Centro."""
+        return {'complete': complete, 'students': [
+            {'sourceStudentId': student, 'name': 'ALUNO SINTÉTICO ' + student, 'classLabels': ['TURMA SINTÉTICA A'],
+             'incidents': [{'sourceIncidentId': number, 'kind': 'ADVERTÊNCIA', 'date': '2026-02-23',
+                            'sourceClassLabel': 'TURMA SINTÉTICA A', 'leave': None, 'description': text}
+                           for number, text in incidents.items()]}
+            for student, incidents in students]}
+
+    @staticmethod
+    def _incidents_gone(request):
+        return [(s['sourceStudentId'], [i['sourceIncidentId'] for i in s['incidents']]) for s in request['students']]
+
+    def test_only_the_new_and_the_edited_incidents_go_after_the_whole_year(self):
+        # Owner decision 19/12/2026: the comparison is made on this computer; the Ecossistema gets
+        # only what entered or was corrected. 434 incidents went whole at every run until then.
+        reading = self._incident_reading
+        first = reading(('101', {'9001': 'Primeira.', '9002': 'Segunda.'}), ('102', {'9003': 'Terceira.'}))
+        edited = reading(('101', {'9001': 'Primeira.', '9002': 'Segunda, corrigida.'}), ('102', {'9003': 'Terceira.'}),
+                         ('103', {'9004': 'Quarta.'}))
+        whole, same, part, again = self._incident_runs(first, first, edited, edited)
+        self.assertEqual((whole[0]['complete'], self._incidents_gone(whole[0])), (True, [('101', ['9001', '9002']), ('102', ['9003'])]))
+        self.assertNotIn('unchanged', whole[1])
+        # The same reading: nothing goes, and the history says how many were read.
+        self.assertIsNone(same[0])
+        self.assertEqual((same[1]['sent'], same[1]['unchanged']), (3, True))
+        # A part of the year never lets the Ecossistema mark a record as removed.
+        self.assertEqual((part[0]['complete'], self._incidents_gone(part[0])), (False, [('101', ['9002']), ('103', ['9004'])]))
+        self.assertEqual(part[1]['sent'], 2)
+        self.assertIsNone(again[0])
+        self.assertEqual(again[1]['sent'], 4)
+        self.assertNotIn('Segunda', json.dumps(self.storage.load_copy('incidents'), ensure_ascii=False))
+
+    def test_an_incident_gone_from_the_smecel_sends_the_whole_year(self):
+        reading = self._incident_reading
+        first = reading(('101', {'9001': 'Primeira.', '9002': 'Segunda.'}))
+        without = reading(('101', {'9001': 'Primeira.'}))
+        # An incomplete reading says nothing about what it does not show: the incident stays known.
+        runs = self._incident_runs(first, {**without, 'complete': False}, first, without, without)
+        self.assertEqual([run[0] and (run[0]['complete'], self._incidents_gone(run[0])) for run in runs],
+                         [(True, [('101', ['9001', '9002'])]), None, None, (True, [('101', ['9001'])]), None])
+        self.assertEqual(runs[1][1]['code'], 'INCIDENTS_PARTIAL')
+
+    def test_the_whole_year_goes_again_on_another_day_and_without_the_copy(self):
+        reading = self._incident_reading(('101', {'9001': 'Primeira.'}))
+        self.assertIsNone(self._incident_runs(reading, reading)[1][0])
+        self.provider.now += 86400
+        self.assertTrue(self._incident_runs(reading)[0][0]['complete'])
+        # A cleared or restored computer, or another authorization: no copy opens.
+        self.storage.save_copy('incidents', {'year': 2026})
+        self.assertTrue(self._incident_runs(reading)[0][0]['complete'])
+        self.assertIsNone(self._incident_runs(reading)[0][0])
+
+    def test_the_whole_year_goes_while_a_student_waits_for_a_link(self):
+        # Only a whole year gives the Ecossistema the chance to link the student, as before.
+        reading = self._incident_reading(('101', {'9001': 'Primeira.'}))
+        reading['students'].append({**reading['students'][0], 'sourceStudentId': '102', 'classLabels': ['MULTIFUNCIONAL'],
+                                    'incidents': [dict(reading['students'][0]['incidents'][0], sourceIncidentId='9002')]})
+        runs = self._incident_runs(reading, reading)
+        self.assertEqual([len(run[0]['students']) for run in runs], [2, 2])
+        self.assertEqual([run[1]['unresolved'] for run in runs], [1, 1])
+
+    def test_an_incomplete_whole_year_is_followed_by_a_complete_one(self):
+        # What the incomplete one could not mark as removed is settled by the first complete reading.
+        reading = self._incident_reading(('101', {'9001': 'Primeira.'}))
+        runs = self._incident_runs({**reading, 'complete': False}, {**reading, 'complete': False}, reading, reading)
+        self.assertEqual([run[0] and run[0]['complete'] for run in runs], [False, None, True, None])
 
 
 if __name__ == '__main__':

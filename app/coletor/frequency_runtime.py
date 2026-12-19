@@ -20,7 +20,8 @@ import os
 from .history import CollectorHistory, MAX_ENTRIES
 from .institutional_access import AccessDenied
 from .limits import ACADEMIC_YEAR, MAX_STUDENTS
-from .local_copy import content_hash, is_current, payload_hash, schedule_hash, unchanged_payload
+from .local_copy import (content_hash, incident_changes, incident_keys, is_current, payload_hash, schedule_hash,
+                         unchanged_payload)
 from .manual_session import SessionError, failure_reason
 from .protected_storage import ProtectedStorage, StorageError
 
@@ -1711,9 +1712,12 @@ class FrequencyRuntime:
         """The Smecel "Ocorrências" of the school year for the Portal (owner decision 29/10/2026).
 
         Read at every run, in the same verified session and under the same lease as the diaries:
-        the list of students with incidents, then each one's page. Every incident of the year goes
-        at every run and the Ecossistema, not this computer, decides whether anything changed, so a
-        second computer, a restored one or a cleared copy never makes it skip or repeat anything.
+        the list of students with incidents, then each one's page. Only the incidents that are new
+        or were edited since this computer's last confirmed send go (owner decision 19/12/2026: the
+        comparison is made here, the Ecossistema gets only new data); when there is none, nothing
+        is sent. The whole year still goes once a day, without a usable copy (another computer, a
+        restored or cleared one), while a student waits for a link in the Centro and when an
+        incident left the Smecel: see incident_changes.
         Each student goes with the class linked in the Centro among the student's Smecel classes of
         the year (none, or two different ones, leaves the student unlinked; the Ecossistema keeps
         the records and links them later). A failure here never fails the frequency run."""
@@ -1734,20 +1738,36 @@ class FrequencyRuntime:
                 students.append({'sourceStudentId': student['sourceStudentId'], 'name': student['name'],
                                  'classId': class_id, 'sourceClassLabel': label, 'incidents': student['incidents']})
             send_started = time.monotonic()
-            observed = datetime.fromtimestamp(self._clock(), timezone.utc).isoformat()
+            now = self._clock()
+            today = datetime.fromtimestamp(now, ZoneInfo(school_zone(status['settings']))).date().isoformat()
+            keys, copy = incident_keys(students), self._load_copy('incidents')
+            changes = incident_changes(copy, students, keys, reading['complete'], year, today)
+            facts = {'code': None if reading['complete'] else 'INCIDENTS_PARTIAL', 'notices': reading.get('notices'),
+                     'read_ms': round((send_started - read_started) * 1000)}
+            if changes == []:
+                # Read and the same as this computer last sent: "sem alteração", nothing goes.
+                self._history.record('incidents-sent', sent=len(keys), unchanged=True, **facts)
+                return
+            whole = changes is None
+            going = students if whole else changes
+            observed = datetime.fromtimestamp(now, timezone.utc).isoformat()
             version = hashlib.sha256(canonical_frequency({'academicYear': year, 'observedAt': observed,
-                                                          'students': students})).hexdigest()
+                                                          'students': going})).hexdigest()
             self._hold_lease(epoch)
+            # A part of the year is never `complete`: the Ecossistema marks nothing as removed by it.
             payload = {'operation': 'incident-collect', 'academicYear': year, 'requestId': str(uuid.uuid4()),
                        'fencingToken': self._lease['fencingToken'], 'sourceVersion': SHA256_PREFIX + version,
-                       'observedAt': observed, 'complete': reading['complete'], 'students': students}
+                       'observedAt': observed, 'complete': whole and reading['complete'], 'students': going}
             reply = self._committed(self._request(payload), payload)
-            self._history.record('incidents-sent', sent=reply.get('incidents'), unresolved=reply.get('unresolvedStudents'),
+            unresolved = reply.get('unresolvedStudents')
+            # An answer without the count of unlinked students confirms nothing: the whole year goes again.
+            waiting = unresolved if type(unresolved) is int else None
+            self._save_copy('incidents', {'year': year, 'fullOn': today, 'complete': reading['complete'], 'items': keys,
+                                          'unresolved': waiting} if whole else
+                            {**copy, 'items': {**copy['items'], **keys}, 'unresolved': waiting})
+            self._history.record('incidents-sent', sent=reply.get('incidents'), unresolved=unresolved,
                                  unchanged=reply.get('changed') is False,
-                                 code=None if reading['complete'] else 'INCIDENTS_PARTIAL',
-                                 notices=reading.get('notices'),
-                                 read_ms=round((send_started - read_started) * 1000),
-                                 send_ms=round((time.monotonic() - send_started) * 1000))
+                                 send_ms=round((time.monotonic() - send_started) * 1000), **facts)
         except Exception as error:
             self._check(epoch, lease=False)
             # As for the grid: a stop or a lost authority stops the run; anything else is only noted.
