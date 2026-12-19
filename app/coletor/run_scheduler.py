@@ -54,6 +54,9 @@ class Scheduler:
     def _eligible_tick(self, status, schedule):
         """False when the tick ends here: no executable agenda, no class to collect, a login retry
         just started or a known blocker."""
+        # First of all (19/12/2026): the retry a run by the button left is not the agenda's. With no
+        # agenda to run (after the school year) it waited for good, and held back the updates.
+        if self._start_login_retry(): return False
         # A device with no executable agenda or a known source blocker must
         # not monopolise the school lease. Eligible leaders still heartbeat
         # every 30 s so that the admin sees connected/standby computers.
@@ -73,7 +76,6 @@ class Scheduler:
             return False
         if self._code == 'NO_SELECTED_CLASSES':
             self.source_ready()
-        if self._start_login_retry(): return False
         return not self._blocked_tick(status)
 
     def _start_login_retry(self):

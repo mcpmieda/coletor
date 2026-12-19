@@ -1,6 +1,7 @@
 """The frequency run: each class's diary read, compared on this computer and sent when it changed.
 """
 from datetime import datetime, timezone
+import contextlib
 import functools
 import threading
 import time
@@ -166,7 +167,22 @@ class FrequencyRun:
         # the run (owner request 10/11/2026: one timeout a run, a different class each time); only
         # a second failure reaches the history.
         reads = _ClassReads(pairs)
-        while reads.queue:
+        try:
+            self._read_classes(epoch, reads, zone)
+        except SessionError:
+            # The Smecel stopped the run: the classes already read and the same are still said, or
+            # the server would take the whole run as not made and the reserve would collect it again.
+            with contextlib.suppress(Exception): self._confirm_same(epoch, reads)
+            raise
+        return reads.failed
+
+    def _read_classes(self, epoch, reads, zone):
+        # The single message goes when no class waits to be read, whatever happened to the last one
+        # (19/12/2026: a last diary that failed skipped it); what it does not confirm is queued again.
+        while reads.queue or reads.same:
+            if not reads.queue:
+                self._confirm_same(epoch, reads)
+                continue
             source, central = reads.queue.pop(0)
             self._check(epoch, lease=False)
             alone = source['class_id'] in reads.alone
@@ -195,8 +211,6 @@ class FrequencyRun:
                                      unchanged=unchanged)
             if not alone:
                 with self._lock: self._progress['completed'] += 1
-            if not reads.queue and reads.same: self._confirm_same(epoch, reads)
-        return reads.failed
 
     def _read_class(self, epoch, source, central, zone, today, alone):
         """One class's diary, read and compared on this computer (owner decision 19/12/2026):
@@ -239,6 +253,7 @@ class FrequencyRun:
         data was restored, another computer sent since, the class left the Centro) goes back to
         the queue, to be read again and sent by itself."""
         same, reads.same = reads.same, []
+        if not same: return
         self._hold_lease(epoch)
         payload = {'operation': 'classes-unchanged', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()),
                    'fencingToken': self._lease['fencingToken'],

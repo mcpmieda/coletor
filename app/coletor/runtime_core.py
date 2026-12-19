@@ -246,11 +246,17 @@ class RuntimeCore:
             try: self.tick()
             except Exception as error: self._error(error)
 
+    def _slots_waiting(self):
+        """Times of the agenda about to run. Those kept for when someone signs in to the Smecel are
+        not: they wait for a person, maybe for days, and held back the quiet checks and the very
+        update that could fix the computer (19/12/2026)."""
+        return bool(self._pending_slots or self._login_missed) and not self._source_blocked
+
     def _quiet(self, now):
         """No check this time: away from the agenda, with a recent answer and nothing waiting."""
         with self._lock:
             status, answered = self._status, self._status_at
-            waiting = (self._pending_slots or self._login_retry is not None or self._login_missed
+            waiting = (self._slots_waiting() or self._login_retry is not None
                        or self._standby is not None or self._report_pending is not None)
         if status is None or answered is None or waiting or self._operation.locked(): return False
         if not 0 <= now - answered < QUIET_REFRESH_SECONDS: return False
@@ -633,7 +639,9 @@ class RuntimeCore:
             self._epoch += 1
             lease, self._lease = self._lease, None
             self._class = None
-            self._pending_slots = set()  # A pause never leaves a delayed run behind.
+            # A pause never leaves a delayed run behind, of any kind.
+            self._pending_slots, self._login_missed = set(), set()
+            self._login_retry = self._standby = self._report_pending = None
             self._state = 'paused' if pause or school_pause else 'connect'
             if pause: self._paused = True
             if school_pause: self._school_paused = True
@@ -669,7 +677,7 @@ class RuntimeCore:
         now = self._clock() if now is None else now
         with self._lock:
             status, busy = self._status, (self._exiting or self._preparing or self._report['running']
-                                          or self._report['preparing'] or self._pending_slots
+                                          or self._report['preparing'] or self._slots_waiting()
                                           or self._login_retry is not None or self._standby is not None
                                           or self._report_pending is not None)
         if busy or self._operation.locked(): return False
