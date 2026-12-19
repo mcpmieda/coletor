@@ -183,15 +183,19 @@ async def sign_in(page, email, password, *, reload=True):
     to this exact login page seconds ago: loading it again repeats the same
     document. An older form is always reloaded before a password is typed."""
     if reload or page.url != LOGIN_URL:
-        await page.goto(LOGIN_URL, PAGE_TIMEOUT_MS / 1000)
+        async with asyncio.timeout(PAGE_TIMEOUT_MS / 1000):
+            await page.goto(LOGIN_URL)
     if await page.count('input[type="password"]') == 0:
         return {"logged_in": True}
     user, secret, submit = LOGIN_FIELDS
-    if not await page.visible(user):
-        await page.click(LOGIN_OPENER, ACTION_TIMEOUT_MS / 1000)
-    await page.fill(user, email, ACTION_TIMEOUT_MS / 1000)
-    await page.fill(secret, password, ACTION_TIMEOUT_MS / 1000)
-    await page.navigation(lambda: page.click(submit, ACTION_TIMEOUT_MS / 1000), PAGE_TIMEOUT_MS / 1000)
+    # Each step waits for its field or button to be in view, for at most the time of one action.
+    async with asyncio.timeout(3 * ACTION_TIMEOUT_MS / 1000):
+        if not await page.visible(user):
+            await page.click(LOGIN_OPENER)
+        await page.fill(user, email)
+        await page.fill(secret, password)
+    async with asyncio.timeout(PAGE_TIMEOUT_MS / 1000):
+        await page.navigation(lambda: page.click(submit))
     return {"logged_in": await page.count('input[type="password"]') == 0}
 
 
@@ -459,7 +463,8 @@ class _SourcePage:
         owned["url"] = None
         owned["expected"] = target
         try:
-            await self.page.goto(target, PAGE_TIMEOUT_MS / 1000)
+            async with asyncio.timeout(PAGE_TIMEOUT_MS / 1000):
+                await self.page.goto(target)
         finally:
             owned["expected"] = None
         if self.page.url == target:
@@ -476,7 +481,8 @@ class _SourcePage:
         if not matches_list(before, year):
             raise ValueError("listing_changed")  # Login redirect: no rows will come.
         try:
-            await page.wait_for(LIST_SETTLED_JS, LIST_SETTLE_MS / 1000)
+            async with asyncio.timeout(LIST_SETTLE_MS / 1000):
+                await page.wait_for(LIST_SETTLED_JS)
         except Exception:
             pass  # Empty list: the observation below rejects it.
         observation = await page.call(CATALOG_JS)

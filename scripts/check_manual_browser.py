@@ -75,8 +75,9 @@ async def exercise_browser(output):
             await verify_proxy(page, proxy)
             checks["proxy_self_test"] = True
             await edge.configure(request_verdict, [*PAGE_SCRIPTS, stored_items_script(None)])
-            await page.goto(url, 30)
-            await page.wait_for("() => !!document.querySelector('.qa-dynamic-field')", 15)
+            async with asyncio.timeout(45):
+                await page.goto(url)
+                await page.wait_for("() => !!document.querySelector('.qa-dynamic-field')")
             await page.evaluate("""for (const small of document.querySelectorAll('.ls-box1 small')) {
               const fields=small.querySelectorAll('strong');
               fields[1].textContent='QA_BIRTH_SECRET';fields[2].textContent='QA_PARENT_SECRET';fields[4].textContent='QA_ENROLLMENT_SECRET';

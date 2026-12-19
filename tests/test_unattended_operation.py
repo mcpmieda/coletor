@@ -573,14 +573,14 @@ class SignInFormTests(unittest.TestCase):
             def __init__(self):
                 self.signed, self.filled, self.visited = False, {}, []
                 self.hidden, self.clicks, self.url = modal, [], None
-            async def goto(self, url, timeout): self.visited.append(url)
+            async def goto(self, url): self.visited.append(url)
             async def count(self, selector): return 0 if self.signed else 1
             async def visible(self, selector): return not self.hidden
-            async def fill(self, selector, value, timeout):
+            async def fill(self, selector, value):
                 if self.hidden: raise RuntimeError('login-form-hidden')
                 self.filled[selector] = value
-            async def navigation(self, act, timeout): await act()
-            async def click(self, selector, timeout):
+            async def navigation(self, act): await act()
+            async def click(self, selector):
                 self.clicks.append(selector)
                 if selector == 'button[onclick="abrirModal()"]':
                     self.hidden = False

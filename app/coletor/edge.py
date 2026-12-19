@@ -65,26 +65,9 @@ class Edge:
     @classmethod
     async def launch(cls, proxy, hidden, arguments=(), cookies=()):
         """`proxy`: OriginProxy.configuration. `cookies`: a saved session's, set before any page loads."""
-        import msvcrt
         self = cls()
         self._loop = asyncio.get_running_loop()
-        self._profile = tempfile.mkdtemp(prefix="coletor-edge-")
-        commands, self._write = os.pipe()  # The Edge reads its commands here...
-        answers, replies = os.pipe()       # ...and writes its answers here.
-        handles = [msvcrt.get_osfhandle(commands), msvcrt.get_osfhandle(replies)]
-        for handle in handles:
-            os.set_handle_inheritable(handle, True)
-        try:
-            self._process = subprocess.Popen(
-                [str(edge_path()), "--remote-debugging-pipe", f"--remote-debugging-io-pipes={handles[0]},{handles[1]}",
-                 f"--user-data-dir={self._profile}", f"--proxy-server={proxy['server']}", f"--proxy-bypass-list={proxy['bypass']}",
-                 *QUIET, *(("--headless=new", "--hide-scrollbars", "--mute-audio") if hidden else ()), *arguments, "about:blank"],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-                startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles}))
-        finally:
-            os.close(commands)
-            os.close(replies)
-        threading.Thread(target=self._read, args=(answers,), daemon=True, name="edge-pipe").start()
+        threading.Thread(target=self._read, args=(self._start(proxy, hidden, arguments),), daemon=True, name="edge-pipe").start()
         try:
             self.version = (await self.send("Browser.getVersion"))["product"].split("/", 1)[-1]
             await self.send("Browser.setDownloadBehavior", {"behavior": "deny"})
@@ -103,6 +86,27 @@ class Edge:
         except BaseException:
             await self.close()
             raise
+
+    def _start(self, proxy, hidden, arguments):
+        """Starts the Edge with the two ends of the pipe it alone inherits; returns the end its answers come by."""
+        import msvcrt
+        self._profile = tempfile.mkdtemp(prefix="coletor-edge-")
+        commands, self._write = os.pipe()  # The Edge reads its commands here...
+        answers, replies = os.pipe()       # ...and writes its answers here.
+        handles = [msvcrt.get_osfhandle(commands), msvcrt.get_osfhandle(replies)]
+        for handle in handles:
+            os.set_handle_inheritable(handle, True)
+        try:
+            self._process = subprocess.Popen(
+                [str(edge_path()), "--remote-debugging-pipe", f"--remote-debugging-io-pipes={handles[0]},{handles[1]}",
+                 f"--user-data-dir={self._profile}", f"--proxy-server={proxy['server']}", f"--proxy-bypass-list={proxy['bypass']}",
+                 *QUIET, *(("--headless=new", "--hide-scrollbars", "--mute-audio") if hidden else ()), *arguments, "about:blank"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                startupinfo=subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles}))
+        finally:
+            os.close(commands)
+            os.close(replies)
+        return answers
 
     def _read(self, pipe):
         """The pipe's reader thread: each NUL-ended message goes to the event loop, in order."""
@@ -132,7 +136,7 @@ class Edge:
                 if "error" in message: waiting.set_exception(EdgeError(str(message["error"].get("message", ""))))
                 else: waiting.set_result(message.get("result", {}))
         elif "method" in message:
-            for listener in list(self._listeners):
+            for listener in self._listeners:
                 listener(message["method"], message.get("params", {}), message.get("sessionId"))
 
     async def send(self, method, params=None, session=None):
@@ -213,8 +217,9 @@ class Edge:
     async def close(self):
         process, self._process = self._process, None
         if process is not None:
-            try: await asyncio.wait_for(self.send("Browser.close"), 3)
-            except (EdgeError, asyncio.TimeoutError, OSError): pass
+            try:
+                async with asyncio.timeout(3): await self.send("Browser.close")
+            except (EdgeError, OSError): pass  # A TimeoutError is an OSError.
             try: await asyncio.to_thread(process.wait, 5)
             except subprocess.TimeoutExpired:
                 process.kill()
@@ -268,21 +273,26 @@ class Page:
     def _event(self, method, params, session):
         if session != self.session: return
         if method == "Page.frameNavigated":
-            frame = params["frame"]
-            self.frames[frame["id"]] = frame["url"]
-            if frame["id"] == self._main:
-                self._moved(frame["url"] + frame.get("urlFragment", ""))
-                if self._next is not None and not self._next.done(): self._next.set_result(frame["loaderId"])
+            self._frame(params["frame"])
         elif method == "Page.navigatedWithinDocument" and params["frameId"] == self._main:
             self._moved(params["url"])
         elif method == "Page.lifecycleEvent" and params["frameId"] == self._main and params["name"] == "DOMContentLoaded":
-            if len(self._ready) > 16: self._ready.clear()
-            self._ready[params["loaderId"]] = True
-            waiting = self._waiting.pop(params["loaderId"], None)
-            if waiting is not None and not waiting.done(): waiting.set_result(None)
+            self._document(params["loaderId"])
         elif method == "Page.javascriptDialogOpening":
             # Nobody answers a dialog here: it is dismissed so the page goes on.
             self._edge._later(self._send("Page.handleJavaScriptDialog", {"accept": False}))
+
+    def _frame(self, frame):
+        self.frames[frame["id"]] = frame["url"]
+        if frame["id"] == self._main:
+            self._moved(frame["url"] + frame.get("urlFragment", ""))
+            if self._next is not None and not self._next.done(): self._next.set_result(frame["loaderId"])
+
+    def _document(self, loader):
+        if len(self._ready) > 16: self._ready.clear()
+        self._ready[loader] = True
+        waiting = self._waiting.pop(loader, None)
+        if waiting is not None and not waiting.done(): waiting.set_result(None)
 
     def _moved(self, url):
         self.url = url
@@ -292,21 +302,20 @@ class Page:
         if loader not in self._ready:
             await self._waiting.setdefault(loader, self._edge._loop.create_future())
 
-    async def goto(self, url, timeout):
-        """Loads the address and waits for its document; TimeoutError past `timeout` seconds."""
-        async def load():
-            answer = await self._send("Page.navigate", {"url": url})
-            if answer.get("errorText"): raise EdgeError(answer["errorText"])
-            if answer.get("loaderId"): await self._loaded(answer["loaderId"])
-        await asyncio.wait_for(load(), timeout)
+    # None of these waits has a limit of its own: the caller bounds each with asyncio.timeout.
 
-    async def navigation(self, act, timeout):
+    async def goto(self, url):
+        """Loads the address and waits for its document."""
+        answer = await self._send("Page.navigate", {"url": url})
+        if answer.get("errorText"): raise EdgeError(answer["errorText"])
+        if answer.get("loaderId"): await self._loaded(answer["loaderId"])
+
+    async def navigation(self, act):
         """Runs `act` (a click that submits) and waits for the document it leads to."""
         self._next = self._edge._loop.create_future()
-        async def follow():
+        try:
             await act()
             await self._loaded(await self._next)
-        try: await asyncio.wait_for(follow(), timeout)
         finally: self._next = None
 
     async def set_content(self, html):
@@ -322,16 +331,14 @@ class Page:
         """The function's source called with these values (anything JSON can carry)."""
         return await self.evaluate(f"({function})({', '.join(json.dumps(a) for a in arguments)})")
 
-    async def wait_for(self, function, timeout, *arguments):
-        """Waits until the function answers something true; TimeoutError past `timeout` seconds."""
-        async def poll():
-            while True:
-                try:
-                    if await self.call(function, *arguments): return
-                except EdgeError:
-                    pass  # The page was navigating: asked again.
-                await asyncio.sleep(0.1)
-        await asyncio.wait_for(poll(), timeout)
+    async def wait_for(self, function, *arguments):
+        """Waits until the function answers something true."""
+        while True:
+            try:
+                if await self.call(function, *arguments): return
+            except EdgeError:
+                pass  # The page was navigating: asked again.
+            await asyncio.sleep(0.1)
 
     async def count(self, selector):
         return await self.call("selector => document.querySelectorAll(selector).length", selector)
@@ -339,8 +346,8 @@ class Page:
     async def visible(self, selector):
         return await self.call(f"selector => !!({FIRST_VISIBLE})(selector)", selector)
 
-    async def click(self, selector, timeout):
-        await self.wait_for(CLICK_JS, timeout, selector)
+    async def click(self, selector):
+        await self.wait_for(CLICK_JS, selector)
 
-    async def fill(self, selector, value, timeout):
-        await self.wait_for(FILL_JS, timeout, selector, value)
+    async def fill(self, selector, value):
+        await self.wait_for(FILL_JS, selector, value)

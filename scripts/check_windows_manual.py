@@ -17,6 +17,7 @@ spec.loader.exec_module(smoke)
 spec = importlib.util.spec_from_file_location('settings_smoke', Path(__file__).with_name('check_windows_settings.py'))
 controls = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(controls)
+HTML = 'text/html; charset=utf-8'
 CHECKS = ['bundled_application', 'native_window_visible', 'prepared_without_browser', 'opening_requires_consent',
           'separate_edge_started', 'post_open_synthetic_login_navigation', 'classes_discovered_without_ct', 'selection_persisted_and_revalidated', 'no_student_link_opened',
           'closing_choice_ends_session', 'session_scope_cleared', 'browser_processes_stopped', 'owned_temporaries_removed', 'window_closed']
@@ -52,8 +53,11 @@ class _SyntheticSmecel:
             self.visits += 1
             return self._class_list(request)
         if urlsplit(request.url).path.endswith('/diario_frequencia.php'):
-            return 'text/html; charset=utf-8', self.raw.encode('utf-8')
-        Path(self.progress).with_name('unexpected-student-navigation.json').write_text('{"unexpected":true}',encoding='utf-8')
+            return HTML, self.raw.encode('utf-8')
+        if urlsplit(request.url).path == '/favicon.ico':
+            return False  # The tab's own icon, asked for by the Edge itself: no link of the page.
+        Path(self.progress).with_name('unexpected-student-navigation.json').write_text(
+            json.dumps({'unexpected': True, 'path': urlsplit(request.url).path, 'kind': request.resource_type}), encoding='utf-8')
         return False
 
     def _class_list(self, request):
@@ -63,10 +67,10 @@ class _SyntheticSmecel:
                     document.querySelector('#qa-sign-in').onclick=()=>fetch('/qa-only-login', {method:'POST',body:'SYNTHETIC_LOGIN_ONLY'}).then(()=>location.href=location.href);
                     setTimeout(()=>document.querySelector('#qa-sign-in').click(),500);
                     </script></body></html>"""
-            return 'text/html; charset=utf-8', login.encode('utf-8')
+            return HTML, login.encode('utf-8')
         year=int(dict(parse_qsl(urlsplit(request.url).query)).get('ano','2026'))
         Path(self.progress).write_text(json.dumps({'post_open_navigation': True, 'synthetic_login_received': self.login_received}), encoding='utf-8')
-        return 'text/html; charset=utf-8', _class_listing(year, self.organization, self.school).encode('utf-8')
+        return HTML, _class_listing(year, self.organization, self.school).encode('utf-8')
 
     def delay_captures(self, page):
         call = page.call
