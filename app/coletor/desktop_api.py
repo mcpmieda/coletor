@@ -642,7 +642,7 @@ READS = frozenset({'get_collector_status', 'get_collector_history', 'get_local_s
 PUBLIC = frozenset({'get_startup_snapshot', 'get_institutional_access_status', 'open_institutional_login',
                     'logout_institutional_access', 'get_local_recovery_status', 'discard_local_pending_collection',
                     'close_manual_session'})
-for _name, _method in list(vars(DesktopApi).items()):
-    if callable(_method) and not _name.startswith('_') and _name not in PUBLIC:
-        setattr(DesktopApi, _name, _protected(_method, _name in READS))
+for _name in [name for name, method in vars(DesktopApi).items()
+              if callable(method) and not name.startswith('_') and name not in PUBLIC]:
+    setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
 
