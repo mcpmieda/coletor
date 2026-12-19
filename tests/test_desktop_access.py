@@ -212,7 +212,7 @@ class DesktopAccessTests(unittest.TestCase):
     def test_active_collection_close_returns_manual_session_shape_not_collector_shape(self):
         with tempfile.TemporaryDirectory() as directory:
             api = DesktopApi(directory, access=SyntheticAccess())
-            api._manual_session.prepare('13331', 2026)
+            api._manual_session.prepare_login(2026)
             api._collector._active = True
             result = api.close_manual_session()
             self.assertEqual(result['state'], 'closed')

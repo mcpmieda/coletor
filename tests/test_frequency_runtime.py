@@ -92,7 +92,7 @@ class Provider:
 
 
 def preview():
-    return {'mode': 'manual', 'snapshot': {'source_format': 'smecel-annual-v1', 'snapshot_id': 'a' * 64,
+    return {'mode': 'manual', 'snapshot': {'source_format': 'smecel-annual-v1',
             'year': 2026, 'class_id': '13331', 'students': [{'source_student_ref': 'row:1', 'display_name': 'ALUNO SINTÉTICO', 'original_class': 'TURMA SINTÉTICA A'}],
             'records': [{'source_student_ref': 'row:1', 'date': '2026-02-23', 'lesson': 6, 'state': 'absent'},
                         {'source_student_ref': 'row:1', 'date': '2026-02-24', 'lesson': 1, 'state': 'excused_absent'},
@@ -947,7 +947,7 @@ class RuntimeTests(unittest.TestCase):
         html = html.replace('X = falta não justificada; ', 'X = falta não justificada; '
                             '<span class="ls-color-info"><strong>X</strong></span> = falta com motivo informado (não abona); ', 1)
         result = captured_preview({'url': source_url('13331', 2026), 'password_form': False, 'html': html},
-                                  '13331', 2026, allow_partial=True)
+                                  '13331', 2026)
         label = result['snapshot']['students'][0]['original_class']
         payload = collection_payload(result, {'class_id': '13331', 'name': label},
                                      {'classId': 10, 'sourceClassLabel': label, 'revision': 0}, 1, DEVICE)
@@ -975,7 +975,7 @@ class RuntimeTests(unittest.TestCase):
         html = raw_fixture().replace('<strong><span class="ls-color-danger">X</span></strong>',
                                      '<strong><span class="ls-color-danger">?</span></strong>', 1)
         preview = captured_preview({'url': source_url('13331', 2026), 'password_form': False, 'html': html},
-                                   '13331', 2026, allow_partial=True)
+                                   '13331', 2026)
         self.assertIn('? [ls-color-danger]', {r['source_symbol'] for r in preview['snapshot']['records'] if r['state'] == 'unknown'})
         self.runtime._note_unknown_marks(preview, '6A 2026 - MATUTINO')
         self.runtime._note_unknown_marks(preview, '7B 2026 - MATUTINO')   # same mark elsewhere: not again
@@ -993,8 +993,7 @@ class RuntimeTests(unittest.TestCase):
         from coletor.manual_session import captured_preview, source_url
         html = raw_fixture().replace('ls-color-danger">X', 'ls-color-danger">?', 1)
         payload = {'url': source_url('13331', 2026), 'password_form': False, 'html': html}
-        with self.assertRaises(SessionError): captured_preview(payload, '13331', 2026)
-        result = captured_preview(payload, '13331', 2026, allow_partial=True)
+        result = captured_preview(payload, '13331', 2026)
         self.assertTrue(any(i['code'] == 'SOURCE_SYMBOL_UNKNOWN' for i in result['snapshot']['issues']))
         self.assertTrue(any(r['state'] == 'absent' for r in result['snapshot']['records']))
         self.assertFalse(result['capture']['roster_complete_verified'])
@@ -1010,7 +1009,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(removed, 1)
         payload = {'url': source_url('13331', 2026), 'password_form': False, 'html': html}
         with self.assertRaises(SessionError) as refused:
-            captured_preview(payload, '13331', 2026, allow_partial=True)
+            captured_preview(payload, '13331', 2026)
         self.assertEqual(refused.exception.reason, 'diary-structure')
 
     def test_clock_rollback_does_not_freeze_scheduler(self):
@@ -1182,7 +1181,6 @@ class RuntimeTests(unittest.TestCase):
     def test_source_refs_are_stable_across_reobservation_but_not_identity_authority(self):
         first = preview()
         second = copy.deepcopy(first)
-        second['snapshot']['snapshot_id'] = 'c' * 64
         second['capture']['captured_at'] = stamp(NOW + 60)
         source = {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'}
         central = {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}

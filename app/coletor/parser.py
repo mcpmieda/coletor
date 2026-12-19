@@ -6,7 +6,7 @@ never guessed. This module does not open pages, follow links, or perform I/O.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date
 from html import unescape
 from html.parser import HTMLParser
@@ -14,7 +14,6 @@ import re
 import unicodedata
 
 from .models import AnnualSnapshot, AttendanceRecord, Issue, SnapshotSummary, Student
-from .validation import canonical_snapshot_id
 
 from .limits import MAX_HTML_BYTES, MAX_STUDENTS, MAX_RECORDS, MAX_ISSUES, MAX_NODES
 
@@ -196,25 +195,23 @@ def _student_header(small: "_Node") -> dict[str, str] | None:
     return dict(pairs[:len(HEADER_LABELS)])
 
 
-def _finish(class_id, year, complete, source_format, students, records, issues, identify=True):
+def _finish(class_id, year, complete, source_format, students, records, issues):
     students.sort(key=lambda student: student.source_student_ref)
     records.sort(key=lambda record: (record.source_student_ref, record.date, record.lesson))
     issues.sort(key=lambda issue: (issue.code, issue.source_student_ref or "", issue.date or "", issue.lesson or 0))
-    snapshot = AnnualSnapshot(
-        schema_version="1.0", snapshot_id="", class_id=str(class_id), year=year,
+    return AnnualSnapshot(
+        schema_version="1.0", class_id=str(class_id), year=year,
         source_format=source_format, source_document_complete=complete,
         source_student_refs_durable=False, students=students, records=records, issues=issues,
         summary=SnapshotSummary(len(students), len(records), dict(sorted(Counter(r.state for r in records).items())),
                                 sum(i.severity == "error" for i in issues)),
     )
-    return replace(snapshot, snapshot_id=canonical_snapshot_id(snapshot)) if identify else snapshot
 
 
-def parse_annual_html(html: str, class_id: str, year: int, identify: bool = True) -> AnnualSnapshot:
+def parse_annual_html(html: str, class_id: str, year: int) -> AnnualSnapshot:
     """Parse one fully captured annual report; return blockers instead of logging.
 
     ``class_id`` and ``year`` are expected values and must agree with the report.
-    A snapshot can be useful for preview while still blocked for transmission.
     No name-to-identity lookup occurs. Empty slots are never interpreted absent.
     """
     issues: list[Issue] = []
@@ -248,7 +245,7 @@ def parse_annual_html(html: str, class_id: str, year: int, identify: bool = True
         return _finish(class_id, year, False, "login", students, records, issues)
 
     if containers:
-        return _grid_snapshot(containers, class_id, year, structurally_closed, issues, identify)
+        return _grid_snapshot(containers, class_id, year, structurally_closed, issues)
 
     issue("REPORT_STRUCTURE_UNSUPPORTED", "O documento não corresponde a uma estrutura anual reconhecida.")
     return _finish(class_id, year, False, "unrecognized", students, records, issues)
@@ -274,10 +271,10 @@ def _login_and_containers(tree: "_TreeReader") -> tuple[bool, list["_Node"]]:
     return login, containers
 
 
-def _grid_snapshot(containers, class_id, year, structurally_closed, issues, identify):
-    """The grid's snapshot; past the safe volume, the issues alone and no partial preview."""
+def _grid_snapshot(containers, class_id, year, structurally_closed, issues):
+    """The grid's snapshot; past the safe volume, the issues alone and no partial reading."""
     try:
-        return _parse_smecel_grid(containers, class_id, year, structurally_closed, issues, identify)
+        return _parse_smecel_grid(containers, class_id, year, structurally_closed, issues)
     except _VolumeExceeded as error:
         issues.extend(error.issues)
         issues.append(Issue("REPORT_VOLUME_EXCEEDED", "error", "O relatório excede o volume seguro de uma turma; nenhuma prévia parcial foi mantida."))
@@ -292,7 +289,7 @@ def _has_class(node: _Node, value: str) -> bool:
     return value in node.attrs.get("class", "").split()
 
 
-def _parse_smecel_grid(containers, class_id, year, structurally_closed, initial_issues, identify=True):
+def _parse_smecel_grid(containers, class_id, year, structurally_closed, initial_issues):
     """Read the observed annual grid. Its visual row position is not identity.
 
     Evidence for the adapter is a sanitized structural inspection. Raw source
@@ -310,7 +307,7 @@ def _parse_smecel_grid(containers, class_id, year, structurally_closed, initial_
     for ordinal, card in enumerate(cards, 1):
         grid.read_card(ordinal, card)
     complete = structurally_closed and bool(cards) and not any(i.severity == "error" for i in grid.issues)
-    return _finish(class_id, year, complete, source_format, grid.students, grid.records, grid.issues, identify)
+    return _finish(class_id, year, complete, source_format, grid.students, grid.records, grid.issues)
 
 
 def _grid_date(year: int, month: int, day: int) -> str | None:

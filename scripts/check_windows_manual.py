@@ -72,7 +72,7 @@ class _SyntheticSmecel:
     def delay_captures(self, page):
         evaluate = page.evaluate
         async def delayed(script, *arguments):
-            if script in (self.module.CAPTURE_JS, self.module.DIARY_JS):
+            if script == self.module.DIARY_JS:
                 self.captures += 1
                 if self.captures == 2:
                     Path(self.progress).with_name('second-capture-started.json').write_text('{"started":true}', encoding='utf-8')
@@ -169,7 +169,6 @@ def _run_manual_flow(window, args, report, drivers):
 def _record_manual_failure(window, error, report, drivers, lock_module):
     report['failure'] = str(error) if isinstance(error, smoke.SmokeFailure) else 'manual_native_worker_failed'
     report['diagnostic'] = window.evaluate_js("""(() => ({
-              previewVisible: document.body.textContent.includes('Prévia da turma'),
               prepareDisabled: [...document.querySelectorAll('button')].find(n=>n.textContent.trim()==='Carregar turmas do Smecel')?.disabled ?? null,
               closeVisible: [...document.querySelectorAll('button')].some(n=>n.textContent.trim()==='Fechar o Smecel'),
               errorVisible: !!document.querySelector('.error-message'),

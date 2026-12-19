@@ -1,4 +1,4 @@
-"""Operator-authorized, ephemeral manual source session. No authentication claim."""
+"""The Smecel session of this computer: its class list and the diaries read in it, in memory."""
 from datetime import datetime, timezone
 import hashlib
 import re
@@ -6,7 +6,7 @@ import threading
 from urllib.parse import parse_qsl, urlsplit
 
 from .limits import ACADEMIC_YEAR
-from .service import preview
+from .service import read_diary
 
 SOURCE_ORIGIN = "https://www.smecel.com.br"
 SOURCE_PATH = "/sistema/escola/diario_frequencia.php"
@@ -57,7 +57,8 @@ def matches_source(url, class_id, year):
             == sorted([("ct", class_id), ("ano", str(year))]))
 
 
-def captured_preview(payload, class_id, year, *, allow_partial=False):
+def captured_preview(payload, class_id, year):
+    """The diary the worker read, as the collection sends it: its snapshot and how it was read."""
     if not isinstance(payload, dict) or not matches_source(payload.get("url", ""), class_id, year):
         # The worker answers an empty address when the diary redirected (expired Smecel login).
         raise SessionError("A janela não está no diário da turma e do ano confirmados. Confira o site.", "login-page")
@@ -65,29 +66,26 @@ def captured_preview(payload, class_id, year, *, allow_partial=False):
         raise SessionError("A página solicita entrada no site. Faça o login na janela separada e confira o diário.", "login-page")
     html = payload.get("html")
     try:
-        result = preview(html, class_id, year, "manual", validate=not allow_partial)
+        snapshot = read_diary(html, class_id, year)
     except Exception:
         raise SessionError("O diário não passou pela conferência estrutural. Nenhum resultado parcial foi mantido.", "diary-structure") from None
-    snapshot = result["snapshot"]
-    permitted = {"CLASS_ID_UNVERIFIED", "ROSTER_COMPLETENESS_UNVERIFIED"}
-    if allow_partial:
-        # A grid the parser could not read whole (a cell without its six positions, a day row
-        # without its eleven months, a missing row) is NOT permitted: the parser skips what it could
-        # not read, the day would be missing from the reading, and the Ecossistema removes the
-        # absences it held for a day the diary no longer has (17/11/2026). The class fails this run
-        # and is read again at the next time. An unknown symbol is different: its day is sent as
-        # incomplete (collection_payload).
-        permitted |= {'SOURCE_SYMBOL_UNKNOWN', 'TOTALS_ROW_INVALID'}
+    # A grid the parser could not read whole (a cell without its six positions, a day row without
+    # its eleven months, a missing row) is NOT permitted: the parser skips what it could not read,
+    # the day would be missing from the reading, and the Ecossistema removes the absences it held
+    # for a day the diary no longer has (17/11/2026). The class fails this run and is read again at
+    # the next time. An unknown symbol is different: its day is sent as incomplete
+    # (collection_payload).
+    permitted = {"CLASS_ID_UNVERIFIED", "ROSTER_COMPLETENESS_UNVERIFIED", "SOURCE_SYMBOL_UNKNOWN", "TOTALS_ROW_INVALID"}
     if (snapshot["source_format"] != "smecel-annual-v1" or not snapshot["students"]
             or any(i["severity"] == "error" and i["code"] not in permitted for i in snapshot["issues"])):
         raise SessionError("O diário não passou pela conferência estrutural. Nenhum resultado parcial foi mantido.", "diary-structure")
-    result["capture"] = {"source_url": source_url(class_id, year),
-                         "captured_at": datetime.now(timezone.utc).isoformat(),
-                         "html_sha256": hashlib.sha256(html.encode("utf-8")).hexdigest(),
-                         "observed_students": len(snapshot["students"]),
-                         "identity_verified": False, "roster_complete_verified": False,
-                         "destination": "local_memory"}
-    return result
+    return {"snapshot": snapshot, "mode": "manual",
+            "capture": {"source_url": source_url(class_id, year),
+                        "captured_at": datetime.now(timezone.utc).isoformat(),
+                        "html_sha256": hashlib.sha256(html.encode("utf-8")).hexdigest(),
+                        "observed_students": len(snapshot["students"]),
+                        "identity_verified": False, "roster_complete_verified": False,
+                        "destination": "local_memory"}}
 
 
 class ManualSession:
@@ -102,7 +100,6 @@ class ManualSession:
         self._state = "closed"
         self._scope = None
         self._catalog = None
-        self._mode = "annual"
         from .class_selection import ClassSelectionStore
         from .local_settings import LocalSettings
         self._selections = ClassSelectionStore(settings_directory)
@@ -133,7 +130,6 @@ class ManualSession:
         with self._lock:
             if self._state != "closed" or self._driver is not None:
                 raise SessionError("A sessão anterior ainda está sendo encerrada.")
-            self._mode = "list"
             self._scope = {"year": year, "url": url}
             self._state = "prepared"
             return self._status()
@@ -151,8 +147,6 @@ class ManualSession:
     def discover(self, generation, confirmed):
         with self._lock:
             self._check(generation, confirmed, {"awaiting_user", "list_ready", "preview_ready"})
-            if self._mode != "list":
-                raise SessionError("Prepare o acesso à lista de turmas primeiro.")
             self._catalog = None
             self._state = "discovering"
             driver, year = self._driver, self._scope["year"]
@@ -186,7 +180,7 @@ class ManualSession:
             self._selections.save(self._catalog["scope"], list(set(ids) | pending), revision)
             return self._catalog_reply()
 
-    def capture_selected(self, generation, class_id, confirmed, *, _operational=False):
+    def capture_selected(self, generation, class_id, confirmed):
         with self._lock:
             try:
                 self._check(generation, confirmed, {"list_ready", "preview_ready"})
@@ -201,7 +195,7 @@ class ManualSession:
         try:
             # Worker checks the fresh listing again immediately before opening
             # the annual diary. A saved selection never authorizes this itself.
-            result = captured_preview(driver.capture_selected(class_id, year, context), class_id, year, allow_partial=_operational)
+            result = captured_preview(driver.capture_selected(class_id, year, context), class_id, year)
             with self._lock:
                 self._check(generation, True, {"capturing"})
                 self._state = "preview_ready"
@@ -313,7 +307,7 @@ class ManualSession:
 
     def operational_capture(self, class_id):
         generation = self.status()['generation']
-        return self.capture_selected(generation, class_id, True, _operational=True)['preview']
+        return self.capture_selected(generation, class_id, True)['preview']
 
     def _operational_read(self, read):
         """Another page read in the same verified session as the class list, validated here; a
@@ -358,17 +352,6 @@ class ManualSession:
             driver = self._driver if self._state in {'list_ready', 'preview_ready'} else None
         if driver is not None: storage.save_session(driver.export_state())
 
-    def prepare(self, class_id, year):
-        url = source_url(class_id, year)  # Validate before replacing any active session.
-        self.close()
-        with self._lock:
-            if self._state != "closed" or self._driver is not None:
-                raise SessionError("A sessão anterior ainda está sendo encerrada. Aguarde e tente novamente.")
-            self._scope = {"class_id": class_id, "year": year, "url": url}
-            self._mode = "annual"
-            self._state = "prepared"
-            return self._status()
-
     def _check(self, generation, confirmed, states):
         if type(confirmed) is not bool or not confirmed:
             raise SessionError("Confirme esta etapa e o destino local antes de continuar.")
@@ -395,26 +378,6 @@ class ManualSession:
         except Exception:
             self._fail_current(generation, driver)
             raise SessionError("Não foi possível abrir a sessão isolada. Confira se o Microsoft Edge está instalado e prepare novamente.") from None
-
-    def capture(self, generation, confirmed):
-        with self._lock:
-            self._check(generation, confirmed, {"awaiting_user", "preview_ready"})
-            self._state = "capturing"
-            driver, scope = self._driver, dict(self._scope)
-        try:
-            result = captured_preview(driver.capture(), scope["class_id"], scope["year"])
-            with self._lock:
-                self._check(generation, True, {"capturing"})
-                self._state = "preview_ready"
-                return {"session": self._status(), "preview": result}
-        except SessionError:
-            with self._lock:
-                if generation == self._generation and self._state == "capturing":
-                    self._state = "awaiting_user"
-            raise
-        except Exception:
-            self._fail_current(generation, driver)
-            raise SessionError("A sessão deixou de responder. Feche-a e prepare novamente; nenhum resultado foi mantido.") from None
 
     def _fail_current(self, generation, driver):
         driver.close()

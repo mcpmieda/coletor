@@ -10,6 +10,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from test_class_catalog import observed
+from coletor.class_catalog import catalog_from_observation, list_url
 from coletor.demo import build_fixture
 from coletor.manual_session import ManualSession, SessionError, allowed_request, captured_preview, matches_source, source_url
 from coletor.manual_worker import BrowserWorker, worker_environment
@@ -24,12 +26,15 @@ class Driver:
     def __init__(self):
         self.opened = False
         self.closed = False
-        self.payload = {"url": source_url("13331", 2026), "html": raw_fixture(), "password_form": False}
+        self.payload = {"url": source_url("11", 2026), "html": raw_fixture(), "password_form": False}
 
     def open(self, url):
         self.opened = True
 
-    def capture(self):
+    def discover(self, year):
+        return catalog_from_observation(observed(year), year)
+
+    def capture_selected(self, class_id, year, context_key):
         return self.payload
 
     def close(self):
@@ -44,9 +49,14 @@ class ManualSessionTests(unittest.TestCase):
         self.session = ManualSession(lambda: self.driver, self.directory.name)
 
     def opened(self):
-        prepared = self.session.prepare("13331", 2026)
+        prepared = self.session.prepare_login(2026)
         self.session.open(prepared["generation"], True)
         return prepared["generation"]
+
+    def listed(self):
+        generation = self.opened()
+        self.session.discover(generation, True)
+        return generation
 
     def test_scope_is_numeric_and_exact_without_guessing_login_endpoint(self):
         for ct in ("TESTE-A", "01", "1&token=SECRET", "", 1, "1/other"):
@@ -66,8 +76,8 @@ class ManualSessionTests(unittest.TestCase):
         self.assertFalse(allowed_request("https://www.smecel.com.br:notaport/x"))
         self.assertFalse(allowed_request("data:text/html,SECRET"))
 
-    def test_prepare_and_invalid_consent_do_not_open_or_capture(self):
-        prepared = self.session.prepare("13331", 2026)
+    def test_prepare_and_invalid_consent_do_not_open_or_read(self):
+        prepared = self.session.prepare_login(2026)
         self.assertFalse(self.driver.opened)
         for confirmation in (False, 1, "true", None):
             with self.assertRaises(SessionError):
@@ -75,19 +85,21 @@ class ManualSessionTests(unittest.TestCase):
         self.assertFalse(self.driver.opened)
         self.session.open(prepared["generation"], True)
         with self.assertRaises(SessionError):
-            self.session.capture(prepared["generation"], False)
+            self.session.discover(prepared["generation"], False)
+        self.session.discover(prepared["generation"], True)
+        with self.assertRaises(SessionError):
+            self.session.capture_selected(prepared["generation"], "11", False)
 
-    def test_manual_preview_never_claims_identity_completeness_or_transmission(self):
-        generation = self.opened()
-        result = self.session.capture(generation, True)
+    def test_a_read_diary_never_claims_identity_or_completeness_and_keeps_no_page(self):
+        generation = self.listed()
+        result = self.session.capture_selected(generation, "11", True)
         output = result["preview"]
+        self.assertEqual(set(output), {"snapshot", "mode", "capture"})
         self.assertEqual(output["mode"], "manual")
         self.assertEqual(len(output["snapshot"]["students"]), 3)
-        self.assertFalse(output["validation"]["allowed"])
         self.assertFalse(output["capture"]["identity_verified"])
         self.assertFalse(output["capture"]["roster_complete_verified"])
         self.assertEqual(output["capture"]["destination"], "local_memory")
-        self.assertNotIn("html", output)
         encoded = json.dumps(output)
         self.assertNotIn("Nascimento", encoded)
         self.assertNotIn("Filiação", encoded)
@@ -96,38 +108,40 @@ class ManualSessionTests(unittest.TestCase):
     def test_login_wrong_scope_incomplete_and_synthetic_source_discard_result(self):
         generation = self.opened()
         for payload in ({**self.driver.payload, "password_form": True},
-                        {**self.driver.payload, "url": source_url("13332", 2026)},
+                        {**self.driver.payload, "url": source_url("12", 2026)},
                         {**self.driver.payload, "html": raw_fixture()[:1000]},
                         {**self.driver.payload, "html": build_fixture()},
                         {**self.driver.payload, "html": "<html>SECRET</html>"}):
             self.driver.payload = payload
+            self.session.discover(generation, True)
             with self.assertRaises(SessionError) as caught:
-                self.session.capture(generation, True)
+                self.session.capture_selected(generation, "11", True)
             self.assertNotIn("SECRET", str(caught.exception))
+            # The class list of the session is read again before the next diary.
             self.assertEqual(self.session.status()["state"], "awaiting_user")
 
     def test_replaced_generation_cannot_open_or_read(self):
-        old = self.opened()
-        new = self.session.prepare("13331", 2026)
+        old = self.listed()
+        new = self.session.prepare_login(2026)
         self.assertTrue(self.driver.closed)
         self.assertGreater(new["generation"], old)
         with self.assertRaises(SessionError):
             self.session.open(old, True)
         with self.assertRaises(SessionError):
-            self.session.capture(old, True)
+            self.session.capture_selected(old, "11", True)
 
     def test_cancel_during_capture_rejects_late_result_and_closes_only_owned_driver(self):
-        generation = self.opened()
+        generation = self.listed()
         started, finish = threading.Event(), threading.Event()
-        def delayed():
+        def delayed(class_id, year, context_key):
             started.set()
             finish.wait(5)
             return self.driver.payload
-        self.driver.capture = delayed
+        self.driver.capture_selected = delayed
         results = []
         def read():
             try:
-                results.append(self.session.capture(generation, True))
+                results.append(self.session.capture_selected(generation, "11", True))
             except SessionError:
                 results.append("discarded")
         thread = threading.Thread(target=read)
@@ -145,7 +159,7 @@ class ManualSessionTests(unittest.TestCase):
         worker = BrowserWorker()
         worker.close()
         with self.assertRaises(RuntimeError):
-            worker.open(source_url("13331", 2026))
+            worker.open(list_url(2026))
         self.assertIsNone(worker._process)
         self.assertIsNone(worker._temporary)
 
@@ -239,7 +253,7 @@ class ManualSessionTests(unittest.TestCase):
         def failed(_url):
             raise OSError("SECRET PASSWORD PATH")
         self.driver.open = failed
-        generation = self.session.prepare("13331", 2026)["generation"]
+        generation = self.session.prepare_login(2026)["generation"]
         with self.assertRaises(SessionError) as caught:
             self.session.open(generation, True)
         self.assertNotIn("SECRET", str(caught.exception))
@@ -256,9 +270,9 @@ class ManualSessionTests(unittest.TestCase):
         self.assertNotIn('SYNTHETIC_PRIVATE_PATH', str(caught.exception))
         self.assertTrue(self.session.status()['cleanup_pending'])
         with self.assertRaises(SessionError):
-            self.session.prepare('13332', 2026)
+            self.session.prepare_login(2026)
         self.driver.close = lambda: None
-        result = self.session.prepare('13332', 2026)
+        result = self.session.prepare_login(2026)
         self.assertFalse(result['cleanup_pending'])
         self.assertEqual(result['state'], 'prepared')
 
