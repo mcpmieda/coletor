@@ -48,10 +48,10 @@ class HistoryAppendTests(unittest.TestCase):
 
     def test_survives_a_reopen(self):
         with tempfile.TemporaryDirectory() as directory:
-            CollectorHistory(directory).record('started')
+            CollectorHistory(directory).record('resumed')
             log = CollectorHistory(directory)
             log.record('activated')
-            self.assertEqual([e['kind'] for e in log.recent(5)], ['activated', 'started'])
+            self.assertEqual([e['kind'] for e in log.recent(5)], ['activated', 'resumed'])
 
 
 if __name__ == '__main__':
@@ -90,7 +90,7 @@ class HistoryCursorAndRetentionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             now = [1_800_000_000.0]
             log = CollectorHistory(directory, clock=lambda: now[0])
-            for kind in ('started', 'activated', 'collection-started'):
+            for kind in ('paused', 'activated', 'collection-started'):
                 log.record(kind)
             now[0] += module.RETENTION_SECONDS + 86_400
             CollectorHistory(directory, clock=lambda: now[0]).record('resumed')  # After a restart.

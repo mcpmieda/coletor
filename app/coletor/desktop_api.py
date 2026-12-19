@@ -7,6 +7,7 @@ from .institutional_access import InstitutionalAccess, AccessDenied
 from .device_provider import DeviceProvider
 from .frequency_runtime import FrequencyRuntime
 from .history import MAX_ENTRIES
+from .limits import ACADEMIC_YEAR
 from .protected_storage import StorageError
 from .resume_store import ResumeStore, report_pause_store
 from functools import wraps
@@ -326,12 +327,6 @@ class DesktopApi(PreviewApi):
     def save_shared_schedule(self, revision, schedule):
         return self._operational(lambda: self._collector.save_settings(revision, schedule))
 
-    def pause_school_collection(self, revision, paused):
-        return self._operational(lambda: self._collector.school_pause(revision, paused))
-
-    def discard_pending_collection(self):
-        return self._operational(self._collector.discard_queue)
-
     def get_local_recovery_status(self):
         # Public metadata only: no student, requestId, cookie or login secret.
         try: return self._collector._storage.recovery_status()
@@ -478,7 +473,9 @@ class DesktopApi(PreviewApi):
 
     def get_manual_class_selection_preferences(self):
         saved = self._manual_session._selections.read()
-        return {"last_year": saved["selection"]["scope"]["year"] if saved["selection"] else None,
+        # year: the school year this Coletor collects, the one the dialog proposes (the classes
+        # chosen for any other year are never used by the collection).
+        return {"year": ACADEMIC_YEAR, "last_year": saved["selection"]["scope"]["year"] if saved["selection"] else None,
                 "revalidation_required": True, "notice": saved["notice"]}
 
     def discover_manual_classes(self, generation, confirmed):
@@ -680,7 +677,7 @@ for _name in ("prepare_manual_login", "get_manual_class_selection_preferences", 
     setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
 
 for _name in ('get_collector_status', 'activate_collector', 'collect_now', 'collect_report_now', 'save_report_schedule', 'pause_collector', 'pause_report',
-              'save_shared_schedule', 'pause_school_collection', 'discard_pending_collection',
+              'save_shared_schedule',
               'save_source_credential', 'forget_source_credential'):
     setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
 

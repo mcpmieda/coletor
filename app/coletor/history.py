@@ -24,7 +24,7 @@ RETENTION_COMPACT_SECONDS = 3600  # Facts past the retention leave the disk at m
 MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_NOTICES = 20
 KINDS = {'activated', 'paused', 'resumed', 'collection-started', 'class-sent', 'collection-finished',
-         'failure', 'smecel-login', 'smecel-login-failed', 'access-required', 'started', 'superseded', 'late-start', 'login-retry', 'login-catch-up', 'late-cancelled', 'queue-quarantined', 'queue-expired', 'queue-restored', 'collection-stopped', 'unknown-mark',
+         'failure', 'superseded', 'late-start', 'login-retry', 'login-catch-up', 'late-cancelled', 'queue-quarantined', 'queue-expired', 'queue-restored', 'collection-stopped', 'unknown-mark',
          # The school's weekly grid went to the Ecossistema (sent: how many classes changed).
          'schedule-sent',
          # The school year's Smecel incidents went to the Ecossistema (sent: how many; unresolved:
@@ -154,8 +154,3 @@ class CollectorHistory:
             cutoff = self._clock() - RETENTION_SECONDS
             entries = [e for e in self._read() if e['at'] >= cutoff]
         return list(reversed(entries[-limit:]))
-
-    def clear(self):
-        with self._lock:
-            self.path.unlink(missing_ok=True)
-            self._lines = 0

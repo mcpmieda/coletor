@@ -61,7 +61,7 @@ def synthetic_institutional_access(authorized=True, shared_fixture=None):
             if payload['operation'] == 'status':
                 return {'contractVersion': 2, 'state': 'ready', 'academicYear': 2026, 'serverTime': datetime.now(timezone.utc).isoformat(),
                         'settings': state, 'classes': [], 'devices': [], 'collections': [], 'conflicts': [], 'lease': None}
-            if payload['operation'] in {'save-settings', 'set-paused'}:
+            if payload['operation'] == 'save-settings':
                 if payload['expectedRevision'] != state['revision']:
                     from coletor.device_provider import FrequencyError
                     raise FrequencyError('revision-conflict')

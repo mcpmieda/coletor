@@ -92,7 +92,6 @@ class OriginProxy:
         self._sockets = set()
         self._capacity = threading.BoundedSemaphore(16)
         self.denied_connections = 0
-        self.allowed_connections = 0
         owner = self
 
         class Server(socketserver.ThreadingTCPServer):
@@ -124,8 +123,6 @@ class OriginProxy:
             # redirect destinations carrying a POST body or authorization.
             upstream = self._dial()
             self._track(upstream, True)
-            with self._lock:
-                self.allowed_connections += 1
             client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             client.settimeout(None)
             upstream.settimeout(None)
