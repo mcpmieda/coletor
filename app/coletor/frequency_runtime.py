@@ -404,6 +404,13 @@ def collection_payload(preview, source_class, server_class, fencing, request_id,
     snapshot, capture = preview['snapshot'], preview['capture']
     students = _captured_students(preview, source_class, server_class)
     keys = _student_keys(snapshot['records'], students, source_class)
+    # The Smecel may swap the two cards of one name between captures (_student_keys): they go in the
+    # order of their keys, at the place of the first one, and the marks in the keys' order, so the
+    # same diary is always the same content (19/12/2026: such a class went whole at every other run).
+    place = {}
+    for index, student in enumerate(students):
+        place.setdefault((student['display_name'], student['original_class']), index)
+    students = sorted(students, key=lambda s: (place[(s['display_name'], s['original_class'])], keys[s['source_student_ref']]))
     records = [{'recordKey': keys[s['source_student_ref']], 'originalName': s['display_name'],
                 'originalClass': s['original_class']} for s in students]
     cutoff = datetime.fromtimestamp(stamp(capture['captured_at']), ZoneInfo(timezone_name)).date().isoformat()
@@ -415,7 +422,7 @@ def collection_payload(preview, source_class, server_class, fencing, request_id,
             'classId': server_class['classId'], 'expectedRevision': server_class['revision'],
             'sourceVersion': SHA256_PREFIX + version, 'sourceClassId': source_class['class_id'],
             'sourceClassLabel': source_class['name'], 'observedAt': capture['captured_at'], 'rosterComplete': False,
-            'records': records, 'marks': marks,
+            'records': records, 'marks': sorted(marks, key=lambda m: (m['recordKey'], m['date'], m['slot'])),
             'coverage': [{'recordKey': k, 'date': d, 'slots': sorted(slots), 'complete': (k, d) not in unresolved_days,
                           # Only when there is one: a day without FP is sent exactly as before.
                           **({'pending': sorted(pending[(k, d)])} if (k, d) in pending else {})}
