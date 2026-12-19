@@ -320,7 +320,8 @@ def build(output, source_commit):
 def validate_tray_evidence(report):
     common = {"native_window_visible", "native_tray_registered", "native_menu_visible",
               "same_window_after_repeated_show_hide", "left_click_and_double_click_restore_same_window",
-              "idle_motion_gentle", "window_icon_follows_fox", "fox_icon_shown", "native_exit_removed_icon_and_timer", "window_closed", "visible_ui_healthy", "unregistered_tray_cannot_hide", "hidden_and_minimized_panel_motion_stops"}
+              "idle_motion_gentle", "window_icon_follows_fox", "fox_icon_shown", "native_exit_removed_icon_and_timer", "window_closed", "visible_ui_healthy", "unregistered_tray_cannot_hide", "hidden_and_minimized_panel_motion_stops",
+              "hidden_panel_gives_memory_back"}
     extended = {"menu_header_shows_live_status", "menu_collect_and_pause_reach_collector", "actual_collection_state",
                 "collect_disabled_while_collecting", "reading_animation_bounded", "reduced_motion_stops_native_timer",
                 "error_state_static_and_generic", "menu_header_flags_error", "menu_notifications_and_logs"}

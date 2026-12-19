@@ -215,6 +215,7 @@ def exercise(window,args,result):
         result["hidden_document"] = bool(window.evaluate_js("document.hidden"))
         result["hidden_panel_motion"] = window.evaluate_js("document.querySelector('.fox-stage')?.dataset.motion ?? 'absent'")
         smoke.wait_js(window,"window.__coletorWindowVisible===false && (!document.querySelector('.fox-stage') || document.querySelector('.fox-stage').dataset.motion==='off')")
+        hidden_memory=tray._memory_level
         def mouse_restore():
             flags=BindingFlags.Instance|BindingFlags.NonPublic
             for method,clicks in (("OnMouseClick",1),("OnMouseDoubleClick",2),("OnMouseDoubleClick",2)):
@@ -223,6 +224,9 @@ def exercise(window,args,result):
             if Application.OpenForms.Count != 1: smoke.fail("duplicate_native_window")
         tray._invoke(mouse_restore)
         require("left_click_and_double_click_restore_same_window",inspect(tray)["window_visible"] and inspect(tray)["handle"]==handle)
+        # Hidden beside the clock the panel asks WebView2 for its low memory level; shown, the normal one.
+        result["memory_levels"]={"hidden":hidden_memory,"shown":tray._memory_level}
+        require("hidden_panel_gives_memory_back",hidden_memory=="low" and tray._memory_level=="normal")
         tray._invoke(lambda:setattr(window.native,"WindowState",FormWindowState.Minimized))
         smoke.wait_js(window,"window.__coletorWindowVisible===false && (!document.querySelector('.fox-stage') || document.querySelector('.fox-stage').dataset.motion==='off')")
         menu(tray._open_item)

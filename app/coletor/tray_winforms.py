@@ -66,6 +66,7 @@ class WindowsFormsTray:
         self._last_icon = self._window_icon = None
         self._frame_updates = 0
         self._quitting = self._told_hidden = False
+        self._memory_asked = self._memory_level = None
 
     def _invoke(self, callback):
         from System import Action
@@ -259,6 +260,21 @@ class WindowsFormsTray:
             visible = bool(self._form.Visible) and self._form.WindowState != FormWindowState.Minimized
             core.ExecuteScriptAsync("window.__coletorWindowVisible=" + str(visible).lower()
                 + ";window.dispatchEvent(new Event('coletorwindowvisibility'));true")
+            self._ask_memory_level(core, "normal" if visible else "low")
+
+    def _ask_memory_level(self, core, level):
+        """A hidden or minimized panel asks WebView2 to give memory back: the panel stays loaded and
+        its scripts keep running (the Coletor sits beside the clock all day; measured 18/12/2026: 360 MB
+        hidden, 295 MB once asked). Shown again, it gets the normal level. Asked only on a change."""
+        if level == self._memory_asked: return
+        self._memory_asked = level
+        try:
+            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
+            core.MemoryUsageTargetLevel = Level.Low if level == "low" else Level.Normal
+        except Exception:
+            self._memory_level = None  # A WebView2 Runtime without this setting: the panel stays as it is.
+        else:
+            self._memory_level = level
 
     def _open(self, *_):
         from System.Windows.Forms import FormWindowState
