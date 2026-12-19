@@ -1,6 +1,6 @@
 """Operational regressions with synthetic classes and students; no real login."""
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -63,6 +63,7 @@ class Provider:
         self.held = {}  # classId: the content hash of the class's last whole diary.
         self.forget = False  # As after a restore: nothing it can confirm.
         self.unresolved = 0  # Students of the class it does not recognize.
+        self.last_school_day = None  # The calendar's last school day ('YYYY-MM-DD'); None: no calendar marked.
     def storage_binding(self): return DEVICE, 1
     def frequency_request(self, payload):
         self.requests.append(copy.deepcopy(payload))
@@ -70,7 +71,8 @@ class Provider:
         if operation == 'status':
             return {'contractVersion': 2, 'state': 'ready', 'academicYear': 2026, 'serverTime': stamp(self.now),
                     'classes': [{'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'shift': 'matutino', 'revision': self.revision}],
-                    'settings': {'revision': 0, 'paused': self.paused, 'schedule': self.shared_schedule}}
+                    'settings': {'revision': 0, 'paused': self.paused, 'schedule': self.shared_schedule},
+                    'lastSchoolDay': self.last_school_day}
         if operation == 'receipt': return {'contractVersion': 2, 'state': 'ready', 'operation': 'receipt', 'requestId': payload['requestId'], 'result': self.results.get(payload['requestId'])}
         result = {'contractVersion': 2, 'state': 'committed', 'operation': operation, 'requestId': payload['requestId']}
         if operation == 'lease':
@@ -1109,6 +1111,47 @@ class RuntimeTests(unittest.TestCase):
         self.provider.now += 120
         self.runtime.tick()
         self.assertEqual(self.runtime.collect.call_count, 1)
+
+    def test_the_agenda_starts_nothing_after_the_last_school_day_and_the_button_still_collects(self):
+        # Owner decision 19/12/2026: the agenda had no end, and the collection went on 42 times a day
+        # after the last school day (15/12/2026). The day comes from the calendar marked in the ADM.
+        now = datetime.fromtimestamp(NOW, timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('America/Bahia'))
+        value = schedule()
+        for rule in value['rules']:
+            if rule['weekday'] == (now.weekday() + 1) % 7: rule.update(enabled=True, times=[now.strftime('%H:%M')])
+        self.provider.shared_schedule = value
+        self.provider.last_school_day = (now.date() - timedelta(days=1)).isoformat()
+        # The button: a collection by hand goes as on any day.
+        self.assertEqual(self.runtime.collect()['state'], 'ready')
+        self.assertTrue(any(r['operation'] == 'collect' for r in self.provider.requests))
+        self.assertIs(self.runtime.public_status()['yearOver'], True)
+        self.assertEqual(self.runtime.public_status()['settings']['schedule'], value)  # Still there to edit.
+        manual = self.runtime.collect
+        self.runtime.collect = Mock()
+        self.runtime.tick()
+        self.assertEqual(self.runtime.collect.call_count, 0)
+        self.assertFalse(self.runtime._operation.locked())
+        # No agenda time is near any more: this computer asks the Ecossistema at the quiet pace.
+        self.assertTrue(self.runtime._quiet(self.provider.now))
+        # On the last school day itself the agenda still runs.
+        self.provider.last_school_day = now.date().isoformat()
+        self.runtime.tick()
+        import time
+        time.sleep(.02)
+        self.assertEqual(self.runtime.collect.call_count, 1)
+        self.runtime.collect = manual
+        self.assertIs(self.runtime.public_status()['yearOver'], False)
+
+    def test_a_status_without_the_last_school_day_never_ends_the_year(self):
+        # No calendar marked, or an Ecossistema from before: the agenda as it always was.
+        status = {'settings': {'schedule': schedule(), 'reportSchedule': None}}
+        self.assertFalse(frequency_runtime.year_over(status, NOW))
+        self.assertFalse(frequency_runtime.year_over({**status, 'lastSchoolDay': None}, NOW))
+        self.assertEqual(frequency_runtime.agendas(status, NOW), (status['settings']['schedule'], None))
+        self.assertEqual(frequency_runtime.agendas({**status, 'lastSchoolDay': '2026-01-05'}, NOW), (None, None))
+        # A day that is not a date is no status at all.
+        self.provider.last_school_day = '15/12/2026'
+        with self.assertRaises(FrequencyError): self.runtime._fresh()
 
     def test_slot_reached_during_a_long_collection_runs_once_right_after(self):
         zone = __import__('zoneinfo').ZoneInfo('America/Bahia')

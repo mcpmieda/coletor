@@ -3,7 +3,7 @@
 Only the private source worker supplies snapshots. The public webview has no
 method that accepts collection payloads, identities, HTML or proof material.
 """
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 import copy
 import functools
 import re
@@ -88,6 +88,21 @@ def school_zone(settings, report=False):
     """The zone of the agenda in force: the report's own when asked for, else the frequency's."""
     agenda = (report and settings.get('reportSchedule')) or settings['schedule'] or {'timezone': DEFAULT_ZONE}
     return agenda['timezone']
+
+
+def year_over(status, now_ts):
+    """True once the school year's last school day has passed, as the calendar marked in the
+    Ecossistema says (owner decision 19/12/2026). A status without the day (no calendar marked, an
+    Ecossistema from before) never ends the year."""
+    last = status.get('lastSchoolDay')
+    return last is not None and datetime.fromtimestamp(now_ts, ZoneInfo(school_zone(status['settings']))).date().isoformat() > last
+
+
+def agendas(status, now_ts):
+    """(frequency agenda, report agenda) in force: none after the school year, when nothing starts
+    by the agenda any more and only the buttons collect."""
+    if year_over(status, now_ts): return None, None
+    return status['settings']['schedule'], status['settings'].get('reportSchedule')
 
 
 def label(value):
@@ -551,7 +566,7 @@ class FrequencyRuntime:
             if self._state == 'paused' and self._active and not self._paused and not self._school_paused:
                 self._state, self._code = 'reserve', None
             # A run's own status checks keep the report's agenda current for a time that comes meanwhile.
-            self._last_report_schedule = value['settings'].get('reportSchedule')
+            self._last_report_schedule = agendas(value, received_at)[1]
             # The Ecossistema answered: a "no connection" notice left by an earlier attempt (the
             # computer woke up before its network) no longer holds until the next scheduled time.
             if self._code == 'ACCESS_UNAVAILABLE' and self._state == 'reserve':
@@ -588,6 +603,7 @@ class FrequencyRuntime:
         if settings['schedule'] is not None: validate_schedule(settings['schedule'])
         # A server before the automatic report has no reportSchedule: no report agenda.
         if settings.get('reportSchedule') is not None: validate_report_schedule(settings['reportSchedule'])
+        if value.get('lastSchoolDay') is not None: date.fromisoformat(value['lastSchoolDay'])
         for c in value['classes']:
             if (type(c['classId']) is not int or c['classId'] < 1 or type(c['revision']) is not int
                     or c['revision'] < 0 or not label(c['sourceClassLabel'])): raise ValueError()
@@ -642,7 +658,7 @@ class FrequencyRuntime:
                        or self._standby is not None or self._report_pending is not None)
         if status is None or answered is None or waiting or self._operation.locked(): return False
         if not 0 <= now - answered < QUIET_REFRESH_SECONDS: return False
-        try: return not agenda_near(status['settings']['schedule'], status['settings'].get('reportSchedule'), now)
+        try: return not agenda_near(*agendas(status, now), now)
         except (KeyError, TypeError, ValueError): return False  # ZoneInfoNotFoundError is a KeyError.
 
     @staticmethod
@@ -723,6 +739,8 @@ class FrequencyRuntime:
                     'report': dict(self._report, paused=self._report_paused),
                     # What the Ecossistema did with the last report (no student names reach a device).
                     'studentReport': copy.deepcopy(self._status.get('studentReport')) if self._status else None,
+                    # After the school year only the buttons collect: the window says so.
+                    'yearOver': bool(self._status) and year_over(self._status, self._clock()),
                     # Status shown locally contains operational settings only.
                     'settings': copy.deepcopy(self._status['settings']) if self._status else None}
 
@@ -896,14 +914,12 @@ class FrequencyRuntime:
         if status['settings']['paused']:
             self.cancel(purge=False, school_pause=True)
             return
-        self._last_schedule = status['settings']['schedule']
+        schedule = self._last_schedule = agendas(status, self._clock())[0]
         if self._report_tick(status):
             self._note_busy_slot()  # A frequency time of this same minute: right after the report.
             return
         if self._code == 'CENTER_CLASSES_REQUIRED' and status['classes']:
             with self._lock: self._code, self._state = None, 'reserve'
-        schedule = status['settings']['schedule']
-        self._last_schedule = schedule
         if not self._eligible_tick(status, schedule): return
         # A school-wide lease is reserved only by collect(), after verifying
         # real Smecel selections intersect the currently scheduled shifts.
@@ -1079,8 +1095,7 @@ class FrequencyRuntime:
     def _report_tick(self, status):
         """Starts the report when one of its times comes (or a time that found a run going on), unless
         a frequency slot is waiting too: the frequency goes first. True when the tick is spent."""
-        schedule = status['settings'].get('reportSchedule')
-        self._last_report_schedule = schedule
+        schedule = self._last_report_schedule = agendas(status, self._clock())[1]
         if not schedule or not schedule['enabled'] or self._source_blocked or self._report_paused:
             self._report_pending = None
             return False
@@ -2018,8 +2033,7 @@ class FrequencyRuntime:
         if busy or self._operation.locked(): return False
         if status is None: return not collecting
         try:
-            return not agenda_near(status['settings']['schedule'], status['settings'].get('reportSchedule'), now,
-                                   UPDATE_LEAD_SECONDS, UPDATE_TAIL_SECONDS)
+            return not agenda_near(*agendas(status, now), now, UPDATE_LEAD_SECONDS, UPDATE_TAIL_SECONDS)
         except (KeyError, TypeError, ValueError): return False  # ZoneInfoNotFoundError is a KeyError.
 
     def idle(self):

@@ -1,6 +1,6 @@
 """The Smecel "Relatório de alunos" (owner decision 29/10/2026): reader and its own run, synthetic data."""
 import base64
-from datetime import datetime
+from datetime import datetime, timedelta
 import io
 import json
 from pathlib import Path
@@ -447,6 +447,20 @@ class ReportRunTests(unittest.TestCase):
             self.runtime._report_fired.clear()
             self.runtime.tick()
             self.assertFalse(started.wait(0.1))
+
+    def test_the_agenda_starts_no_report_after_the_last_school_day(self):
+        # Owner decision 19/12/2026: after the school year only the buttons collect.
+        weekday = self.at('08:00')
+        self.provider.agenda = {'timezone': 'America/Bahia', 'enabled': True, 'every': 30, 'from': '08:00', 'to': '09:00', 'weekdays': [weekday]}
+        today = datetime.fromtimestamp(self.provider.now, ZoneInfo('America/Bahia')).date()
+        self.provider.last_school_day = (today - timedelta(days=1)).isoformat()
+        started = threading.Event()
+        self.runtime.collect_report = lambda _claimed=False: started.set()
+        self.runtime.tick()
+        self.assertFalse(started.wait(.1))
+        self.provider.last_school_day = today.isoformat()  # The last school day itself still runs.
+        self.runtime.tick()
+        self.assertTrue(started.wait(2))
 
     def test_the_report_alone_paused_skips_its_times_and_the_frequency_pause_is_untouched(self):
         # Owner request 05/11/2026: a pause of the report's own, on this computer.
