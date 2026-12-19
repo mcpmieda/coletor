@@ -430,6 +430,8 @@ class _ClassReads:
         self.queue = list(pairs)  # (source, central) still to read, in order.
         self.retried = {}  # class_id: (reason, read_ms) of a first read that is tried again at the end.
         self.failed = []  # Names of the classes whose diary could not be read.
+        self.same = []  # (source, central, content hash, read_ms) waiting for the run's single message.
+        self.alone = set()  # class_id the Ecossistema did not confirm in that message: sent by itself.
         self.last_failed, self.previous = False, None  # The last read failed, and its class's name.
 
 
@@ -1213,19 +1215,19 @@ class FrequencyRuntime:
             self._check(epoch)
         self._verified(lease)
 
-    def _report_request(self, payload, epoch):
-        """One report request, retried like a diary: the receipt first, never a blind repeat."""
+    def _receipted_request(self, payload, epoch):
+        """One request that is not a diary, retried like one: the receipt first, never a blind repeat."""
         for attempt in range(3):
             self._check(epoch)
             if attempt:
-                earlier = self._earlier_report_reply(payload, attempt)
+                earlier = self._earlier_reply(payload, attempt)
                 if earlier is not None: return earlier
             try: return self._committed(self._request(payload), payload)
             except AccessDenied as error:  # FrequencyError is an AccessDenied too.
                 if error.code not in {'unavailable', 'ACCESS_UNAVAILABLE'} or attempt == 2: raise
 
-    def _earlier_report_reply(self, payload, attempt):
-        """Before attempt `attempt` (1 or 2) of a report request: the reply the Ecossistema kept for an
+    def _earlier_reply(self, payload, attempt):
+        """Before attempt `attempt` (1 or 2) of such a request: the reply the Ecossistema kept for an
         earlier attempt, else None once the wait before the next one is over."""
         receipt = self._request({'operation': 'receipt', 'academicYear': payload['academicYear'],
                                  'requestId': payload['requestId']})
@@ -1247,7 +1249,7 @@ class FrequencyRuntime:
             short = {'operation': 'student-report-unchanged', 'academicYear': year, 'requestId': str(uuid.uuid4()),
                      'fencingToken': self._lease['fencingToken'], 'sourceVersion': version, 'observedAt': observed,
                      'rows': len(rows), 'contentHash': digest}
-            try: return self._report_request(short, epoch)
+            try: return self._receipted_request(short, epoch)
             except FrequencyError as error:
                 if error.code != 'payload-required': raise
         reply = None
@@ -1256,7 +1258,7 @@ class FrequencyRuntime:
             payload = {'operation': 'student-report-collect', 'academicYear': year, 'requestId': str(uuid.uuid4()),
                        'fencingToken': self._lease['fencingToken'], 'sourceVersion': version, 'observedAt': observed,
                        'rows': rows}
-            reply = self._report_request(payload, epoch)
+            reply = self._receipted_request(payload, epoch)
             if reply.get('outcome') != 'preparing': break
         # Only a report the Ecossistema holds as finished may be skipped by the short message.
         if reply.get('outcome') in {'applied', 'review'}:
@@ -1327,8 +1329,9 @@ class FrequencyRuntime:
             heartbeat = threading.Thread(target=self._renew, args=(epoch, heartbeat_stop), name='collector-heartbeat',
                                          daemon=True)
             heartbeat.start()
-            failed = self._collect_classes(epoch, pairs)
-            self._check(epoch)
+            failed = self._collect_classes(epoch, pairs, school_zone(status['settings']))
+            # No concession is needed here: the steps below take it again when they have something to send.
+            self._check(epoch, lease=False)
             if schedule_due:
                 self._collect_schedule(epoch, catalog, status, school_zone(status['settings']))
             self._collect_incidents(epoch, catalog, status)
@@ -1415,8 +1418,9 @@ class FrequencyRuntime:
                 self.cancel(purge=False, school_pause=getattr(error, 'code', None) == 'paused')
                 return
 
-    def _collect_classes(self, epoch, pairs):
-        """Reads and sends each class of the run; returns the names of those whose diary could not be read."""
+    def _collect_classes(self, epoch, pairs, zone):
+        """Reads each class of the run and sends what changed; returns the names of those whose diary
+        could not be read."""
         # Classes whose diary could not be read (owner request 28/10/2026): one slow diary
         # never holds back the others; they go on and it is read again at the next time.
         # A diary the Smecel was slow to serve (it waited 30 s) is read once more at the end of
@@ -1426,45 +1430,44 @@ class FrequencyRuntime:
         while reads.queue:
             source, central = reads.queue.pop(0)
             self._check(epoch, lease=False)
-            # Status, concession, source read and the post-read status share
-            # one verified bracket; the transmission below opens its own.
+            alone = source['class_id'] in reads.alone
+            today = datetime.fromtimestamp(self._clock(), ZoneInfo(zone)).date().isoformat()
+            # The source read, its comparison and, for a diary to send, the status and the
+            # concession share one verified bracket; the transmission below opens its own.
             read_started = time.monotonic()
             try:
-                current, preview, after_capture = self._verified(functools.partial(self._read_class, epoch, source, central))
+                payload, digest = self._verified(functools.partial(self._read_class, epoch, source, central, zone, today, alone))
             except SessionError as error:
                 if str(error) != 'SOURCE_READ_FAILED': raise
                 self._read_failed(error, epoch, reads, source, central, read_started)
                 continue
             reads.last_failed = False
             send_started = time.monotonic()
-            zone = school_zone(after_capture['settings'])
-            payload = collection_payload(preview, source, current, self._lease['fencingToken'], str(uuid.uuid4()), zone)
-            self._note_unknown_marks(preview, source['name'])
-            del preview
-            unchanged = self._deliver(payload, epoch, zone)
-            self._supersede(source['class_id'])
-            with self._lock:
-                self._progress['completed'] += 1
-                receipt = dict(self._last_receipt or {})
-            self._history.record('class-sent', label=source['name'], sent=receipt.get('resolvedRecords'),
-                                 unresolved=receipt.get('unresolvedRecords'), conflicts=receipt.get('conflicts'),
-                                 read_ms=round((send_started - read_started) * 1000),
-                                 send_ms=round((time.monotonic() - send_started) * 1000), unchanged=unchanged)
+            read_ms = round((send_started - read_started) * 1000)
+            if payload is None:
+                reads.same.append((source, central, digest, read_ms))
+            else:
+                unchanged = self._deliver(payload, digest, epoch, today)
+                self._supersede(source['class_id'])
+                with self._lock: receipt = dict(self._last_receipt or {})
+                self._history.record('class-sent', label=source['name'], sent=receipt.get('resolvedRecords'),
+                                     unresolved=receipt.get('unresolvedRecords'), conflicts=receipt.get('conflicts'),
+                                     read_ms=read_ms, send_ms=round((time.monotonic() - send_started) * 1000),
+                                     unchanged=unchanged)
+            if not alone:
+                with self._lock: self._progress['completed'] += 1
+            if not reads.queue and reads.same: self._confirm_same(epoch, reads)
         return reads.failed
 
-    def _read_class(self, epoch, source, central):
-        """One class's status, concession, diary and post-read status: (current, preview, after_capture)."""
-        fresh = self._patiently(self._fresh, epoch)
-        if fresh['settings']['paused']: raise FrequencyError('paused')
-        # Every class starts with a new database concession, fencing and
-        # requestId. Heartbeat only reports status; it does not renew.
-        self._patiently(lambda: self._acquire(fresh, force=True), epoch)
-        self._check(epoch)
-        current = next((c for c in fresh['classes'] if c['classId'] == central['classId']
-                        and class_key(c['sourceClassLabel']) == class_key(source['name'])), None)
-        if current is None: raise FrequencyError('source-invalid')
+    def _read_class(self, epoch, source, central, zone, today, alone):
+        """One class's diary, read and compared on this computer (owner decision 19/12/2026):
+        (payload, content hash). A diary that is the same as the last whole one confirmed today asks
+        the Ecossistema nothing here: (None, content hash), and it waits for the run's single message
+        (_confirm_same). A diary to send gets the class's status and a new concession first.
+        `alone`: the Ecossistema did not confirm the class in that message."""
+        self._keep_lease(epoch)
         with self._lock:
-            self._class = current['classId']
+            self._class = central['classId']
             self._progress['classLabel'] = source['name']
         try:
             preview = self._source.operational_capture(source['class_id'])
@@ -1473,12 +1476,74 @@ class FrequencyRuntime:
             # problem (shown as such), not a reason to ask for login.
             raise SessionError('SOURCE_READ_FAILED', failure_reason(error)) from None
         self._check(epoch, lease=False)
-        after_capture = self._patiently(self._fresh, epoch)
-        if after_capture['settings']['paused']: raise FrequencyError('paused')
-        if self._lease is None or self._lease['deadline'] <= self._clock():
-            self._patiently(lambda: self._acquire(after_capture, force=True), epoch)
-            self._check(epoch)
-        return current, preview, after_capture
+        payload = collection_payload(preview, source, central, None, str(uuid.uuid4()), zone)
+        self._note_unknown_marks(preview, source['name'])
+        del preview
+        digest = content_hash(payload)
+        copy = self._load_copy('frequency-' + source['class_id'])
+        # A class with a student still not recognized keeps asking by itself: only then does a link
+        # made in the Centro reach its diary within the same run.
+        if not alone and is_current(copy, payload, digest, today) and copy.get('unresolved') == 0:
+            return None, digest
+        # Every diary to send starts with a new database concession and fencing.
+        fresh = self._take_lease(epoch)
+        current = next((c for c in fresh['classes'] if c['classId'] == central['classId']
+                        and class_key(c['sourceClassLabel']) == class_key(source['name'])), None)
+        if current is None: raise FrequencyError('source-invalid')
+        payload.update(fencingToken=self._lease['fencingToken'], expectedRevision=current['revision'])
+        return payload, digest
+
+    def _take_lease(self, epoch):
+        """A new concession for this computer; returns the status it was asked with."""
+        fresh = self._patiently(self._fresh, epoch)
+        if fresh['settings']['paused']: raise FrequencyError('paused')
+        # Heartbeat only reports status; it does not renew.
+        self._patiently(lambda: self._acquire(fresh, force=True), epoch)
+        self._check(epoch)
+        return fresh
+
+    def _keep_lease(self, epoch):
+        """A run of unchanged classes asks no concession per class: the run's own is taken again
+        once half of it is gone, so the heartbeat keeps reporting the run and no other computer
+        takes the slot while the Smecel is slow."""
+        with self._lock: lease = self._lease
+        if lease is None or lease['deadline'] - self._clock() <= LEASE_SECONDS / 2: self._take_lease(epoch)
+
+    def _confirm_same(self, epoch, reads):
+        """The run's single message for the classes whose diary is the same (owner decision
+        19/12/2026): each class and its content's hash, no student. The Ecossistema moves the
+        freshness of the classes it holds with that content and answers with them; any other (its
+        data was restored, another computer sent since, the class left the Centro) goes back to
+        the queue, to be read again and sent by itself."""
+        same, reads.same = reads.same, []
+        self._hold_lease(epoch)
+        payload = {'operation': 'classes-unchanged', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()),
+                   'fencingToken': self._lease['fencingToken'],
+                   'observedAt': datetime.fromtimestamp(self._clock(), timezone.utc).isoformat(),
+                   'classes': [{'classId': central['classId'], 'contentHash': digest} for _, central, digest, _ in same]}
+        try:
+            confirmed = self._receipted_request(payload, epoch).get('classes')
+        except FrequencyError as error:
+            # An Ecossistema from before this message refuses it whole: every class goes by itself.
+            if error.code != 'invalid-request': raise
+            confirmed = []
+        if type(confirmed) is not list: raise FrequencyError('unavailable')
+        receipts = {c.get('classId'): c for c in confirmed if type(c) is dict}
+        for source, central, _, read_ms in same:
+            receipt = receipts.get(central['classId'])
+            if receipt is None:
+                reads.alone.add(source['class_id'])
+                reads.queue.append((source, central))
+                continue
+            if any(type(receipt.get(k)) is not int or receipt[k] < 0 for k in ('resolvedRecords', 'conflicts')):
+                raise FrequencyError('unavailable')
+            stamp(receipt['receivedAt'])
+            self._supersede(source['class_id'])
+            with self._lock:
+                self._last_receipt = {'receivedAt': receipt['receivedAt'], 'resolvedRecords': receipt['resolvedRecords'],
+                                      'unresolvedRecords': 0, 'conflicts': receipt['conflicts']}
+            self._history.record('class-sent', label=source['name'], sent=receipt['resolvedRecords'], unresolved=0,
+                                 conflicts=receipt['conflicts'], read_ms=read_ms, unchanged=True)
 
     def _read_failed(self, error, epoch, reads, source, central, read_started):
         """A diary that could not be read: read again at the end of the run when the Smecel was slow,
@@ -1626,33 +1691,35 @@ class FrequencyRuntime:
             result = self._receipt(payload)
             if result is not None: self._storage.acknowledge(payload['requestId'])
 
-    def _deliver(self, payload, epoch, zone):
-        """Send the class's diary only when it changed (owner decision 22/10/2026).
+    def _deliver(self, payload, digest, epoch, today):
+        """Send one class's diary by itself, whole only when it changed (owner decision 22/10/2026).
 
         The copy of what this computer last sent says whether the diary is the same; then only the
         short message goes (students and the content's hash, every guard of a collection kept). The
         server compares with what it holds and may answer 'payload-required' (its data was restored,
         a student's link changed in the Centro...): then, and whenever there is no usable copy
         (formatted or restored PC, cleared data), the whole diary goes as before, through the
-        protected queue, and the copy is replaced with it. Each class still goes in full once a day.
-        Returns True when only the short message went (the history says "sem alteração")."""
+        protected queue. Each class still goes in full once a day. The copy is replaced with what
+        the server confirmed: the content's hash, the day and how many students it did not
+        recognize (_read_class). Returns True when only the short message went (the history says
+        "sem alteração")."""
         key = 'frequency-' + payload['sourceClassId']
-        digest = content_hash(payload)
-        today = datetime.fromtimestamp(self._clock(), ZoneInfo(zone)).date().isoformat()
-        copy = self._load_copy(key)
-        if is_current(copy, payload, digest, today):
+        whole = not is_current(self._load_copy(key), payload, digest, today)
+        if not whole:
             try:
                 self._send(unchanged_payload(payload, digest, str(uuid.uuid4())), epoch, queued=False)
-                return True
             except FrequencyError as error:
                 if error.code != 'payload-required': raise
-        with self._lock:
-            self._check(epoch)
-            self._storage.enqueue(payload)
-        self._send(payload, epoch)
+                whole = True
+        if whole:
+            with self._lock:
+                self._check(epoch)
+                self._storage.enqueue(payload)
+            self._send(payload, epoch)
+        with self._lock: unresolved = self._last_receipt['unresolvedRecords']
         self._save_copy(key, {'classId': payload['classId'], 'sourceClassId': payload['sourceClassId'],
-                              'contentHash': digest, 'fullOn': today})
-        return False
+                              'contentHash': digest, 'fullOn': today, 'unresolved': unresolved})
+        return not whole
 
     def _collect_schedule(self, epoch, catalog, status, zone):
         """The school's weekly grid for the Portal's "Horário" (owner decision 22/10/2026).

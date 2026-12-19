@@ -32,7 +32,7 @@ export interface CollectorStatus {
 }
 export interface HistoryEntry {
   at: number; kind: string; code?: string; label?: string; sent?: number; unresolved?: number; conflicts?: number;
-  /** class-sent: the diary was the same as last sent, so only the short message went.
+  /** class-sent: the diary was the same as last sent, so no diary went.
    *  incidents-sent: no incident was new or edited, so none went (sent: how many were read). */
   unchanged?: boolean;
   /** incidents-sent: incidents the Smecel shows out of shape (owner decision 05/11/2026), named by

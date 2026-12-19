@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from coletor.device_provider import FrequencyError
+from coletor.local_copy import content_hash
 import coletor.frequency_runtime as frequency_runtime
 from coletor.frequency_runtime import FrequencyRuntime, collection_payload, lessons_per_day, validate_schedule
 from coletor.institutional_access import AccessDenied
@@ -59,6 +60,9 @@ class Provider:
         self.fail_after_commit = False
         self.fail_lease = False
         self.revision = 0
+        self.held = {}  # classId: the content hash of the class's last whole diary.
+        self.forget = False  # As after a restore: nothing it can confirm.
+        self.unresolved = 0  # Students of the class it does not recognize.
     def storage_binding(self): return DEVICE, 1
     def frequency_request(self, payload):
         self.requests.append(copy.deepcopy(payload))
@@ -77,8 +81,16 @@ class Provider:
         elif operation == 'collect':
             if payload['fencingToken'] != self.fence: raise FrequencyError('lease-fenced')
             if payload['expectedRevision'] != self.revision: raise FrequencyError('revision-conflict')
-            result.update(classId=payload['classId'], revision=self.revision + 1, receivedAt=stamp(self.now), resolvedRecords=1, unresolvedRecords=0, conflicts=0)
+            result.update(classId=payload['classId'], revision=self.revision + 1, receivedAt=stamp(self.now), resolvedRecords=1,
+                          unresolvedRecords=self.unresolved, conflicts=0)
             self.revision += 1
+            self.held[payload['classId']] = content_hash(payload)
+        elif operation == 'classes-unchanged':
+            # Like service-v2's classesUnchanged: the classes it holds with that content, all recognized.
+            if payload['fencingToken'] != self.fence: raise FrequencyError('lease-fenced')
+            result.update(classes=[{'classId': c['classId'], 'receivedAt': stamp(self.now), 'resolvedRecords': 1, 'conflicts': 0}
+                                   for c in payload['classes']
+                                   if not self.forget and not self.unresolved and self.held.get(c['classId']) == c['contentHash']])
         elif operation == 'save-settings':
             if payload['expectedRevision'] != 0: raise FrequencyError('revision-conflict')
             self.shared_schedule = payload['schedule']
@@ -558,7 +570,8 @@ class RuntimeTests(unittest.TestCase):
         self.source.on_capture = lambda: setattr(self.provider, 'now', NOW + frequency_runtime.LEASE_SECONDS + 10)
         self.assertEqual(self.runtime.collect()['state'], 'ready')
         payload = next(p for p in self.provider.requests if p['operation'] == 'collect')
-        self.assertEqual(payload['fencingToken'], 3)
+        # The run's concession, then the one of the diary to send (asked after the read since 19/12/2026).
+        self.assertEqual(payload['fencingToken'], 2)
 
     def test_capture_slower_than_lease_is_not_cancelled_by_heartbeat(self):
         class QuickEvent(threading.Event):

@@ -264,7 +264,7 @@ function classSentEvent(id: string, e: HistoryEntry): LogEvent {
     e.unresolved ? `${e.unresolved} não reconhecido(s): nome sem par na Relação` : '',
     e.conflicts ? `${e.conflicts} conflito(s): marcação mudou no Smecel, decida no Centro` : '',
   ].filter(Boolean).join(' · ');
-  // The same diary as last sent goes as a short message (owner request 28/10/2026: say so).
+  // The same diary as last sent is not sent again (owner request 28/10/2026: say so).
   const sent = e.unchanged ? 'sem alteração' : 'enviada';
   return { id, at: e.at, level: e.unresolved || e.conflicts ? 'warn' : 'info', message: `${e.label ?? 'Turma'} ${sent} · ${e.sent ?? 0} aluno(s)`, detail: extra || undefined };
 }
