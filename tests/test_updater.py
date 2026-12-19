@@ -326,6 +326,62 @@ class UpdaterTests(unittest.TestCase):
         self.assertTrue(item.check_once())
         self.assertEqual(len(self.launched), 2)
 
+    def _published(self, item, age, version='0.4.330'):
+        """The Release says it came out `age` seconds before the updater's clock."""
+        from datetime import datetime, timezone
+        when = datetime.fromtimestamp(1_000_000 - age, timezone.utc).isoformat().replace('+00:00', 'Z')
+        item._fetch = lambda url, limit=None: json.dumps(
+            {**release_for(manifest_for(version, self.raw)), 'published_at': when} if 'api.github.com' in url
+            else manifest_for(version, self.raw)).encode()
+
+    def test_a_release_just_published_waits_so_only_the_last_of_a_burst_is_installed(self):
+        # 18/12/2026: five Releases in 37 minutes, each one 39 MB and the whole program rewritten.
+        item, downloads = self.make(), []
+        download = item._download
+        item._download = lambda manifest, folder: downloads.append(1) or download(manifest, folder)
+        self._published(item, 60)
+        with self.assertRaisesRegex(updater.UpdateError, 'settling'):
+            item.check_once()
+        self.assertEqual((downloads, self.launched), ([], []))
+        self.assertAlmostEqual(item._retry_in, updater.RELEASE_SETTLE_SECONDS - 60 + 5)
+        self._published(item, updater.RELEASE_SETTLE_SECONDS)
+        self.assertTrue(item.check_once())
+        # A person who asks in Ajustes does not wait; nor does a computer whose clock is behind.
+        for age, asked in ((60, True), (-3600, False)):
+            self.launched.clear()
+            other = self.make()
+            other._attempts.clear()
+            self._published(other, age)
+            other._asked = asked
+            self.assertTrue(other.check_once())
+            self.assertEqual(len(self.launched), 1)
+
+    def test_a_refused_download_is_not_downloaded_again_while_the_release_names_it(self):
+        item, downloads = self.make(signer=lambda path: None), []
+        download = item._download
+        item._download = lambda manifest, folder: downloads.append(1) or download(manifest, folder)
+        for _ in range(3):
+            with self.assertRaisesRegex(updater.UpdateError, 'untrusted-signature'):
+                item.check_once()
+        self.assertEqual(downloads, [1])
+
+    def test_an_installer_that_never_started_does_not_use_up_a_try(self):
+        item = self.make()
+        def refused(path): raise OSError('blocked')
+        item._launch = refused
+        for _ in range(updater.MAX_ATTEMPTS + 1):
+            with self.assertRaises(OSError): item.check_once()
+        self.assertTrue(item._attempts.allowed('0.4.330'))
+
+    def test_a_request_from_ajustes_holds_for_one_check_only(self):
+        item = self.make()
+        item._thread = object()
+        item.check_now()
+        def offline(url, limit=None): raise updater.UpdateError('network')
+        item._fetch = offline
+        self.assertEqual(item._checked(), 'network')
+        self.assertFalse(item._asked)  # The next automatic check waits for the agenda again.
+
     def test_stop_while_waiting_never_launches(self):
         item = self.make(safe=lambda: False)
         item.stop()
@@ -334,11 +390,15 @@ class UpdaterTests(unittest.TestCase):
 
     def test_resume_command_and_installer_agree(self):
         folder = Path(r'C:\Users\Nome Sobrenome\AppData\Local\ColetorFrequenciaSmecel\atualizacao')
-        command = updater.resume_command(folder / 'COLETOR-v0.4.330.exe', folder / updater.INSTALL_LOG)
+        command = updater.resume_command(folder / 'COLETOR-v0.4.330.exe')
         self.assertTrue(command.startswith('"C:\\Users\\Nome Sobrenome\\'))
         for argument in (*updater.SETUP_ARGUMENTS, updater.RESUME_ARGUMENT):
             self.assertIn(argument, command)
-        self.assertIn('"/LOG=C:\\Users\\Nome Sobrenome\\', command)
+        # Windows documents 260 characters for a RunOnce command: no log path in it, and room for
+        # a long user name and a five-digit build.
+        self.assertNotIn('/LOG=', command)
+        long_name = Path('C:/Users') / ('N' * 40) / 'AppData/Local/ColetorFrequenciaSmecel/atualizacao/COLETOR-v0.4.65535.exe'
+        self.assertLess(len(updater.resume_command(long_name)), 260)
         self.assertIn(f"SetupMutex={updater.INSTALLER_MUTEX}", SCRIPT)
         self.assertEqual(re.search(r"^\s*ResumeValue = '(.+)';", SCRIPT, re.M).group(1), updater.RESUME_VALUE)
         self.assertIn(updater.RUN_ONCE_KEY, SCRIPT)

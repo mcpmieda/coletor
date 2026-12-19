@@ -15,6 +15,9 @@ APP_USER_MODEL_ID = "EcossistemaEscolar.ColetorFrequenciaSmecel"
 # An update waits this long for the collection in flight (installer/Coletor.iss
 # waits a little longer before stopping the processes as a last resort).
 EXIT_COLLECTION_WAIT = 15 * 60
+# How long the opening waits for the native window: a computer busy at sign-in takes its time, and
+# giving up left the Coletor without its icon, its collection and its updates until the next opening.
+OPENING_WAIT = 120
 
 
 def centered_window_geometry(work_area, width=1240, height=820, minimum=(900, 620)):
@@ -128,7 +131,7 @@ def _desktop_entry():
 def _open_window(window, api, show_requests, updater, callback, background):
     # pywebview starts func before creating the native form. Wait for its
     # public shown event; otherwise tray setup races window.native=None.
-    if not window.events.shown.wait(20) or window.events.closed.is_set(): return
+    if not window.events.shown.wait(OPENING_WAIT) or window.events.closed.is_set(): return
     finish_native_form(window)
     from .tray_winforms import WindowsFormsTray
     tray = WindowsFormsTray(window, api._desktop_state)
@@ -139,7 +142,10 @@ def _open_window(window, api, show_requests, updater, callback, background):
         tray._startup_error_type = type(error).__name__
         tray.stop()
     window._coletor_tray = tray  # Python QA only; not exposed to JavaScript.
-    window.evaluate_js("window.dispatchEvent(new Event('coletortrayready'));true")
+    # A page slow to answer (a busy computer at sign-in) never skips what follows: the second
+    # opening's signal, staying beside the clock, the collection left active and the updates.
+    try: window.evaluate_js("window.dispatchEvent(new Event('coletortrayready'));true")
+    except Exception: pass
     show_requests.listen(lambda: tray._invoke(tray._open) if api._tray is not None else window.restore())
     if background:
         # Opened with Windows: stay beside the clock; the fox opens the window.

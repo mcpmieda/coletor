@@ -73,11 +73,16 @@ def persistence_confirmation():
         'Lembrar sessão e proteger fila — Coletor')
 
 
+class Blob(ctypes.Structure):
+    """DATA_BLOB. One class for the whole program: defined inside the call, each protected read or
+    write left a new class and its pointer type behind for good (5.6 KB each, some megabytes a day
+    on a computer that collects all day)."""
+    _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_ubyte))]
+
+
 class Dpapi:
     def _crypt(self, value, entropy, decrypt=False):
         if os.name != 'nt': raise StorageError()
-        class Blob(ctypes.Structure):
-            _fields_ = [('cbData', wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_ubyte))]
         data_buffer = ctypes.create_string_buffer(value)
         entropy_buffer = ctypes.create_string_buffer(entropy)
         data = Blob(len(value), ctypes.cast(data_buffer, ctypes.POINTER(ctypes.c_ubyte)))

@@ -545,7 +545,13 @@ class DeviceProvider:
             ready = self._server_ready()
             provider = SOFTWARE_PROVIDER
             key = self._key_factory(provider=provider)
-            public = key.create(activation_authorized=True)
+            # As in the TPM: a key this Windows user already has there is used again. Its record
+            # (device.json) may be gone, a cleared data folder for instance, and creating another
+            # under the same name fails: this computer could then never be authorized again.
+            try:
+                public = key.load()
+            except DeviceKeyError:
+                public = key.create(activation_authorized=True)
         self._key = key
         self._state = {'version': 1, 'state': 'unpaired', 'deviceId': None, 'keyThumbprint': thumbprint(public), 'provider': provider}
         return public, ready

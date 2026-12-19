@@ -5,6 +5,7 @@ import re
 import threading
 from urllib.parse import parse_qsl, urlsplit
 
+from .limits import ACADEMIC_YEAR
 from .service import preview
 
 SOURCE_ORIGIN = "https://www.smecel.com.br"
@@ -255,14 +256,14 @@ class ManualSession:
         list before any capture or upload.
         """
         if self._all_classes(): return True
-        saved = self._selections.read(self._list_scope(2026))["selection"]
+        saved = self._selections.read(self._list_scope(ACADEMIC_YEAR))["selection"]
         return bool(saved and saved["selected_class_ids"])
 
     def saved_class_count(self):
         """How many classes are saved for the current context; display only.
         None means every class of the school ('Todas as turmas')."""
         if self._all_classes(): return None
-        saved = self._selections.read(self._list_scope(2026))["selection"]
+        saved = self._selections.read(self._list_scope(ACADEMIC_YEAR))["selection"]
         return len(saved["selected_class_ids"]) if saved else 0
 
     def operational_catalog(self, storage):
@@ -280,7 +281,7 @@ class ManualSession:
             driver = None
         if driver is None:
             self._open_operational(storage, credential)
-        elif state not in {'awaiting_user', 'list_ready', 'preview_ready'} or not scope or scope['year'] != 2026:
+        elif state not in {'awaiting_user', 'list_ready', 'preview_ready'} or not scope or scope['year'] != ACADEMIC_YEAR:
             raise SessionError('SOURCE_LOGIN_REQUIRED')
         try:
             return self.discover(self.status()['generation'], True)
@@ -294,7 +295,7 @@ class ManualSession:
         """A new isolated Edge on the class list, with the remembered Smecel session if there is one."""
         saved = storage.load_session()
         if saved is None and credential is None: raise SessionError('SOURCE_LOGIN_REQUIRED')
-        prepared = self.prepare_login(2026)
+        prepared = self.prepare_login(ACADEMIC_YEAR)
         # Supply restored state before the isolated worker is started.
         driver = self._new_driver(credential is not None)
         if saved is not None: driver._storage_state = saved
