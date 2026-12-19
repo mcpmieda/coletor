@@ -86,8 +86,10 @@ npm run build --prefix ui
 ```
 
 A interface só funciona dentro da janela do Coletor (a seção seguinte), que lhe
-entrega a ponte com o programa. Os testes de interface a abrem num navegador com
-uma ponte sintética (`scripts/check_ui.py`).
+entrega a ponte com o programa. Para vê-la num navegador com dados sintéticos,
+`npm run dev --prefix ui` abre o preview da janela em `http://127.0.0.1:5173`
+(`ui/preview/`, descrito em `AGENTS.md`). Os testes de interface usam uma ponte
+sintética própria (`scripts/check_ui.py`).
 
 ### Janela Windows a partir do código-fonte
 
