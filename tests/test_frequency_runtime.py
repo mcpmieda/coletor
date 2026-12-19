@@ -1170,7 +1170,7 @@ class RuntimeTests(unittest.TestCase):
         source = {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'}
         central = {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}
         old = [('2026-03-02', 'planned_unknown'), ('2026-05-20', 'absent')]   # first enrolment
-        new = [('2026-06-22', 'planned_unknown'), ('2026-10-20', 'excused_absent')]  # current one
+        new = [('2026-06-22', 'absent'), ('2026-10-20', 'excused_absent')]  # current one
         def capture(first, second):
             value = preview()
             value['snapshot']['students'] = [
@@ -1182,11 +1182,15 @@ class RuntimeTests(unittest.TestCase):
             # Only the ordinal differs between the two cards: an outside-enrolment position is ignored.
             value['snapshot']['records'].append({'source_student_ref': 'row:1', 'date': '2026-01-05',
                                                  'lesson': 1, 'state': 'outside_enrollment'})
-            payload = collection_payload(value, source, central, 1, DEVICE)
-            return {c['date']: c['recordKey'] for c in payload['coverage']}
+            return collection_payload(value, source, central, 1, DEVICE)
+        days = lambda payload: {c['date']: c['recordKey'] for c in payload['coverage']}
         before, after = capture(old, new), capture(new, old)
-        self.assertEqual(before, after)
-        self.assertNotEqual(before['2026-03-02'], before['2026-06-22'])
+        self.assertEqual(days(before), days(after))
+        self.assertNotEqual(days(before)['2026-03-02'], days(before)['2026-06-22'])
+        # 19/12/2026: the cards and their marks went in the page's order, so the same diary was
+        # another content at every swap and the class went whole again (the 7A, at every other run).
+        self.assertEqual(content_hash(before), content_hash(after))
+        self.assertEqual(len(before['marks']), 2)
 
     def test_preview_or_different_header_cannot_be_promoted(self):
         value = preview(); value['mode'] = 'demo'
