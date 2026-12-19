@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -224,6 +225,26 @@ def visible_identity(version, hidden):
             f"Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0")
 
 
+STALE_SESSION_SECONDS = 24 * 3600  # Fixed: no session of the reader lasts a day.
+
+
+def session_folder():
+    """The temporary folder of one reader session (its Edge profile goes inside), in a parent that is
+    the Coletor's own, where what a session cut short left is removed first: a run interrupted by a
+    shutdown left its folder loose in %TEMP% for good. Only what is a day old goes: another Coletor
+    of this Windows account (a check, a second data folder) may have a session open right now."""
+    parent = Path(tempfile.gettempdir()) / "coletor-sessions"
+    try:
+        parent.mkdir(exist_ok=True)
+        if parent.is_symlink() or parent.is_junction(): raise OSError()  # Never somebody else's folder.
+        limit = time.time() - STALE_SESSION_SECONDS
+        for left in parent.iterdir():
+            if left.lstat().st_mtime < limit: shutil.rmtree(left, ignore_errors=True)
+    except OSError:
+        return tempfile.TemporaryDirectory(prefix="coletor-session-")
+    return tempfile.TemporaryDirectory(dir=parent)
+
+
 def worker_environment(temporary):
     # Do not pass shell/cloud tokens or debug settings into the source browser.
     # Only OS discovery and our own module path remain.
@@ -324,7 +345,7 @@ class BrowserWorker:
         with self._close_lock:
             if self._closed:
                 raise RuntimeError("session_closed")
-            self._temporary = tempfile.TemporaryDirectory(prefix="coletor-session-")
+            self._temporary = session_folder()
             environment = worker_environment(self._temporary.name)
             self._job = WindowsJob()
             root = Path(__file__).resolve().parents[2]

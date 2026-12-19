@@ -635,17 +635,14 @@ READS = frozenset({'get_collector_status', 'get_collector_history', 'get_local_s
                    'get_manual_session_status'})
 
 
-# Authentication is enforced by Python for every protected command, independently
-# of visibility or state in the webview. Login/status/logout and safe cleanup remain public.
-for _name in ("prepare_manual_login", "get_manual_class_selection_preferences", "discover_manual_classes",
-              "save_manual_class_selection", "open_manual_session", "get_manual_session_status",
-              "get_desktop_status", "hide_window", "set_tray_context", "get_local_settings",
-              "save_theme", "get_collector_history", "save_browser_preference", "save_classes_mode", "save_notifications",
-              "check_for_update"):
-    setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
-
-for _name in ('get_collector_status', 'activate_collector', 'collect_now', 'collect_report_now', 'save_report_schedule', 'pause_collector', 'pause_report',
-              'save_shared_schedule',
-              'save_source_credential', 'forget_source_credential'):
-    setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
+# Authentication is enforced by Python for every command of the window, independently of visibility
+# or state in the webview. Only these answer before the access is confirmed: login, status, logout
+# and safe cleanup. A new command is protected without being listed anywhere (19/12/2026: it was
+# public until someone added its name to a list).
+PUBLIC = frozenset({'get_startup_snapshot', 'get_institutional_access_status', 'open_institutional_login',
+                    'logout_institutional_access', 'get_local_recovery_status', 'discard_local_pending_collection',
+                    'close_manual_session'})
+for _name, _method in list(vars(DesktopApi).items()):
+    if callable(_method) and not _name.startswith('_') and _name not in PUBLIC:
+        setattr(DesktopApi, _name, _protected(_method, _name in READS))
 

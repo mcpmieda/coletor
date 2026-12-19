@@ -29,6 +29,19 @@ O motor da coleta é um objeto só (`FrequencyRuntime`, em `app/coletor/frequenc
 
 Uma área nova de coleta ganha o seu arquivo; não entra num arquivo que faz outra coisa.
 
+### O que uma área nova de coleta toca
+
+Além do seu arquivo de leitura (o roteiro da página, o endereço, a conferência do endereço e a leitura do que voltou):
+
+1. `manual_worker.py`: o comando em `_answer` e em `_next_command`, o motivo de página indisponível em `WORKER_REASONS`, o método do `BrowserWorker` com o seu limite de leitura (`*_READ_SECONDS`) e o endereço em `READ_PATHS`.
+2. `manual_session.py`: o `operational_<área>`.
+3. `run_steps.py`: a leitura e o envio (`_collect_<área>`) e uma linha em `run_steps`; some o passo ao total da barra em `run_frequency.py`. Uma tarefa com agenda própria segue o `run_report.py`.
+4. `local_copy.py` e `protected_storage.py` (`COPY_PURPOSE`): a comparação no computador e o nome da cópia.
+5. `history.py` (`KINDS`): o fato do histórico. `tests/test_registered_names.py` acusa o nome de cópia ou de fato que ficou de fora; sem ele, a falha é silenciosa.
+6. A janela: `ui/src/collector.ts`, `ui/src/desktop/runs.ts` (o passo no detalhe da coleta e a linha dos Registros) e, para uma tarefa própria, um `TaskCard` em `TasksPage.tsx` e um `RunsTable` em `HistoryPages.tsx`.
+7. `ui/preview/bridge.ts` e os testes: a fonte de mentira em `tests/test_frequency_runtime.py`.
+8. Um método novo da ponte (`desktop_api.py`) entra na lista dos protegidos, a menos que tenha de responder antes do login.
+
 ## Leia antes de mexer
 
 1. Este arquivo.

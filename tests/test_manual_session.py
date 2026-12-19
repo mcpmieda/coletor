@@ -155,6 +155,19 @@ class ManualSessionTests(unittest.TestCase):
         self.assertIsNone(self.session.status()["scope"])
         self.assertTrue(self.driver.closed)
 
+    def test_a_session_folder_left_by_a_cut_run_is_removed_a_day_later(self):
+        import os, time
+        import coletor.manual_worker as worker
+        parent = Path(self.directory.name) / "coletor-sessions"
+        old, recent = parent / "old", parent / "recent"
+        for folder in (old, recent): (folder / "profile").mkdir(parents=True)
+        stale = time.time() - worker.STALE_SESSION_SECONDS - 60
+        os.utime(old, (stale, stale))
+        with patch("tempfile.tempdir", self.directory.name):
+            with worker.session_folder() as made:
+                # Another Coletor's session of now stays; the new one is the Coletor's own too.
+                self.assertEqual((old.exists(), recent.exists(), Path(made).parent), (False, True, parent))
+
     def test_a_page_read_ends_by_itself_before_the_answer_s_limit(self):
         import contextlib, io
         import coletor.manual_worker as worker
