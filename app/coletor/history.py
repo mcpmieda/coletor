@@ -99,7 +99,8 @@ class CollectorHistory:
         for key, value in (('sent', sent), ('unresolved', unresolved), ('conflicts', conflicts),
                            ('readMs', read_ms), ('sendMs', send_ms)):
             if type(value) is int and value >= 0: entry[key] = value
-        # A class's diary was the same as last sent: only the short message went.
+        # A class's diary was the same as last sent: no diary went (the run's single message, or the
+        # class's short one).
         if unchanged is True: entry['unchanged'] = True
         # Incidents the Smecel shows out of shape (incidents-sent only): who, where, which and why.
         if kind == 'incidents-sent':

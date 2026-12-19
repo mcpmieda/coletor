@@ -61,6 +61,9 @@ class Server:
             self.revision[c] += 1
         elif op == 'release': r.update(fencingToken=payload['fencingToken'], expiresAt=None); self.lease = None
         elif op == 'incident-collect': r.update(incidents=0, unresolvedStudents=0, changed=False)
+        elif op == 'classes-unchanged':
+            r.update(classes=[{'classId': c['classId'], 'receivedAt': stamp(NOW), 'resolvedRecords': 1, 'conflicts': 0}
+                              for c in payload['classes']])
         elif op == 'schedule-collect': r.update(classes=[])
         self.results[payload['requestId']] = copy.deepcopy(r)
         return r

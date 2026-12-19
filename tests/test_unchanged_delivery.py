@@ -6,8 +6,7 @@ import tempfile
 import unittest
 
 from coletor.device_provider import FrequencyError
-from coletor.frequency_runtime import FrequencyRuntime
-from coletor.local_copy import content_hash
+from coletor.frequency_runtime import LEASE_SECONDS, FrequencyRuntime
 from coletor.protected_storage import ProtectedStorage
 
 from test_frequency_runtime import DEVICE, Access, Provider, Source, SyntheticCrypto, preview
@@ -15,26 +14,18 @@ from test_frequency_runtime import DEVICE, Access, Provider, Source, SyntheticCr
 
 class CopyProvider(Provider):
     """The fake Ecossistema also answers the short message, like service-v2's collectUnchanged."""
-    def __init__(self):
-        super().__init__()
-        self.held = None  # The content hash of the class's last whole diary.
-        self.forget = False  # As after a restore: nothing it can confirm.
-
     def frequency_request(self, payload):
-        if payload['operation'] == 'collect':
-            result = super().frequency_request(payload)
-            self.held = content_hash(payload)
-            return result
         if payload['operation'] != 'collect-unchanged':
             return super().frequency_request(payload)
         self.requests.append(copy.deepcopy(payload))
         if payload['fencingToken'] != self.fence: raise FrequencyError('lease-fenced')
         if payload['expectedRevision'] != self.revision: raise FrequencyError('revision-conflict')
-        if self.forget or payload['contentHash'] != self.held: raise FrequencyError('payload-required')
+        if self.forget or payload['contentHash'] != self.held.get(payload['classId']): raise FrequencyError('payload-required')
         self.revision += 1
         result = {'contractVersion': 2, 'state': 'committed', 'operation': 'collect-unchanged',
                   'requestId': payload['requestId'], 'classId': payload['classId'], 'revision': self.revision,
-                  'receivedAt': payload['observedAt'], 'resolvedRecords': 1, 'unresolvedRecords': 0, 'conflicts': 0}
+                  'receivedAt': payload['observedAt'], 'resolvedRecords': 1, 'unresolvedRecords': self.unresolved,
+                  'conflicts': 0}
         self.results[payload['requestId']] = copy.deepcopy(result)
         return result
 
@@ -56,18 +47,26 @@ class UnchangedDeliveryTests(unittest.TestCase):
         start = len(self.provider.requests)
         result = self.runtime.collect()
         self.assertEqual(result['state'], 'ready', repr(result))
-        return [r['operation'] for r in self.provider.requests[start:] if r['operation'].startswith('collect')]
+        return [r['operation'] for r in self.provider.requests[start:] if r['operation'].startswith(('collect', 'classes'))]
 
-    def test_first_send_is_whole_and_an_unchanged_diary_then_sends_only_the_short_message(self):
+    def test_first_send_is_whole_and_an_unchanged_diary_then_asks_nothing_for_the_class(self):
+        # Owner decision 19/12/2026: the comparison is made on this computer. Until then each
+        # unchanged class asked the status, a concession, the status again and sent its students.
         self.assertEqual(self.run_once(), ['collect'])
         self.provider.now += 3600
-        self.assertEqual(self.run_once(), ['collect-unchanged'])
-        brief = next(r for r in reversed(self.provider.requests) if r['operation'] == 'collect-unchanged')
-        self.assertNotIn('coverage', brief)
-        self.assertNotIn('marks', brief)
-        self.assertEqual(brief['records'][0]['originalName'], 'ALUNO SINTÉTICO')
-        # The copy is what tells an unchanged diary: its hash and day, never the diary itself.
-        self.assertEqual(set(self.storage.load_copy('frequency-13331')), {'classId', 'sourceClassId', 'contentHash', 'fullOn'})
+        start = len(self.provider.requests)
+        self.assertEqual(self.run_once(), ['classes-unchanged'])
+        # The run's own status and concession, then the single message under a checked concession.
+        self.assertEqual([r['operation'] for r in self.provider.requests[start:]],
+                         ['status', 'lease', 'status', 'classes-unchanged'])
+        message = self.provider.requests[-1]
+        self.assertEqual(message['classes'], [{'classId': 10, 'contentHash': self.provider.held[10]}])
+        self.assertNotIn('ALUNO', json.dumps(message, ensure_ascii=False))
+        self.assertEqual(self.source.reads, 2)
+        # The copy is what tells an unchanged diary: its hash, its day and whether the Ecossistema
+        # recognized every student, never the diary itself.
+        self.assertEqual(set(self.storage.load_copy('frequency-13331')),
+                         {'classId', 'sourceClassId', 'contentHash', 'fullOn', 'unresolved'})
         # Nothing waits in the protected queue, and the receipt still shows on the window.
         self.assertEqual(self.storage.queue(), [])
         self.assertEqual(self.runtime.public_status()['lastReceipt']['resolvedRecords'], 1)
@@ -90,8 +89,62 @@ class UnchangedDeliveryTests(unittest.TestCase):
         self.run_once()
         self.provider.now += 3600
         self.provider.forget = True
-        self.assertEqual(self.run_once(), ['collect-unchanged', 'collect'])
+        # Left out of the single message, the class is read again and goes by itself.
+        self.assertEqual(self.run_once(), ['classes-unchanged', 'collect-unchanged', 'collect'])
         self.assertEqual(self.storage.queue(), [])
+        self.assertEqual(self.source.reads, 3)
+        progress = self.runtime.public_status()['progress']
+        self.assertEqual(progress['completed'], progress['total'])
+
+    def test_a_class_with_a_student_not_recognized_keeps_asking_by_itself(self):
+        # Only then does a link made in the Centro reach the class's diary at the next run.
+        self.provider.unresolved = 1
+        self.assertEqual(self.run_once(), ['collect'])
+        self.provider.now += 3600
+        self.assertEqual(self.run_once(), ['collect-unchanged'])
+        self.provider.unresolved = 0  # Linked in the Centro: the evidence changed, the whole diary goes.
+        self.provider.forget = True
+        self.provider.now += 3600
+        self.assertEqual(self.run_once(), ['collect-unchanged', 'collect'])
+        self.provider.forget = False
+        self.provider.now += 3600
+        self.assertEqual(self.run_once(), ['classes-unchanged'])
+
+    def test_a_copy_from_before_the_single_message_asks_by_itself_once(self):
+        self.run_once()
+        copy = self.storage.load_copy('frequency-13331')
+        del copy['unresolved']
+        self.storage.save_copy('frequency-13331', copy)
+        self.provider.now += 3600
+        self.assertEqual(self.run_once(), ['collect-unchanged'])
+        self.provider.now += 3600
+        self.assertEqual(self.run_once(), ['classes-unchanged'])
+
+    def test_an_ecossistema_from_before_the_single_message_gets_each_class_by_itself(self):
+        self.run_once()
+        answer = self.provider.frequency_request
+        def older(payload):
+            if payload['operation'] == 'classes-unchanged':
+                self.provider.requests.append(payload)
+                raise FrequencyError('invalid-request')
+            return answer(payload)
+        self.provider.frequency_request = older
+        self.provider.now += 3600
+        self.assertEqual(self.run_once(), ['classes-unchanged', 'collect-unchanged'])
+
+    def test_a_long_run_of_unchanged_classes_keeps_its_concession(self):
+        # No class asks one any more: the run's own is taken again once half of it is gone.
+        self.run_once()
+        self.provider.now += 3600
+        drain = self.runtime._drain
+        def slow_start(epoch):  # After the run's concession was taken, before its first class.
+            self.provider.now += LEASE_SECONDS / 2 + 1
+            return drain(epoch)
+        self.runtime._drain = slow_start
+        start = len(self.provider.requests)
+        self.assertEqual(self.run_once(), ['classes-unchanged'])
+        self.assertEqual([r['operation'] for r in self.provider.requests[start:]],
+                         ['status', 'lease', 'status', 'lease', 'status', 'classes-unchanged'])
 
     def test_a_changed_diary_goes_whole(self):
         self.run_once()
@@ -106,7 +159,7 @@ class UnchangedDeliveryTests(unittest.TestCase):
         self.provider.now += 24 * 3600
         self.assertEqual(self.run_once(), ['collect'])
         self.provider.now += 3600
-        self.assertEqual(self.run_once(), ['collect-unchanged'])
+        self.assertEqual(self.run_once(), ['classes-unchanged'])
 
     def test_a_lost_or_unreadable_copy_means_a_whole_diary_and_a_new_copy(self):
         self.run_once()
@@ -117,7 +170,7 @@ class UnchangedDeliveryTests(unittest.TestCase):
         path.write_bytes(b'CFV2\0garbage')  # As after a restore or another Windows user.
         self.provider.now += 3600
         self.assertEqual(self.run_once(), ['collect'])
-        self.assertEqual(self.storage.load_copy('frequency-13331')['contentHash'], self.provider.held)
+        self.assertEqual(self.storage.load_copy('frequency-13331')['contentHash'], self.provider.held[10])
         path.unlink()  # As after formatting the computer.
         self.provider.now += 3600
         self.assertEqual(self.run_once(), ['collect'])
