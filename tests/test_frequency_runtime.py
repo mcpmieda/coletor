@@ -1281,9 +1281,106 @@ class RuntimeTests(unittest.TestCase):
         self.source.on_capture = during_capture
         self.assertEqual(self.runtime.collect()['state'], 'ready')
         self.assertEqual(seen, [('collecting', 0)])
+        # Nor a moment after the scheduler (or the run) asked: the same question again.
         before = len(self.provider.requests)
         self.runtime.refresh()
-        self.assertEqual([r['operation'] for r in self.provider.requests[before:]], ['status'])
+        self.assertEqual(self.provider.requests[before:], [])
+        self.runtime.refresh(force=True)  # After a change made here, the answer is always fresh.
+        self.provider.now += frequency_runtime.CHECK_SECONDS
+        self.runtime.refresh()
+        self.assertEqual([r['operation'] for r in self.provider.requests[before:]], ['status', 'status'])
+
+    def _due_now(self):
+        """An agenda whose only time is this very minute, already known to this computer."""
+        now = datetime.fromtimestamp(NOW, timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('America/Bahia'))
+        value = schedule()
+        rule = next(r for r in value['rules'] if r['weekday'] == (now.weekday() + 1) % 7 and r['shift'] == 'matutino')
+        rule.update(enabled=True, times=[now.strftime('%H:%M')])
+        self.provider.shared_schedule = self.runtime._last_schedule = value
+
+    def test_a_time_whose_check_got_no_answer_runs_once_the_answer_comes(self):
+        # A blip of the network in the time's own minute: the time was lost, with no line anywhere.
+        self._due_now()
+        answer = self.provider.frequency_request
+        def silent(payload): raise FrequencyError('unavailable')
+        self.provider.frequency_request = silent
+        self.runtime.collect = Mock()
+        with self.assertRaises(FrequencyError) as failed: self.runtime.tick()
+        self.runtime._error(failed.exception)  # As the scheduler's loop does.
+        self.assertEqual(self.runtime.public_status()['state'], 'error')
+        self.provider.frequency_request = answer
+        self.provider.now += 90  # The minute is over when the Ecossistema answers again.
+        self.runtime.tick()
+        import time
+        time.sleep(.02)
+        self.assertEqual(self.runtime.collect.call_count, 1)
+        self.assertIn('late-start', [e['kind'] for e in self.runtime.recent_history(20)])
+        # And the notice of that one unanswered check does not stay on the window.
+        self.assertEqual((self.runtime.public_status()['state'], self.runtime.public_status()['code']), ('reserve', None))
+        self.provider.now += 60
+        self.runtime.tick()
+        time.sleep(.02)
+        self.assertEqual(self.runtime.collect.call_count, 1)
+
+    def test_a_browser_that_cannot_be_closed_never_leaves_a_pause_half_done(self):
+        self.runtime._acquire(self.runtime._fresh(), force=True)
+        def held(): raise SessionError('A sessão foi interrompida, mas a limpeza não terminou.')
+        self.source.close = held
+        status = self.runtime.local_pause(True)
+        self.assertTrue(status['localPaused'])
+        self.assertEqual(self.provider.requests[-1]['operation'], 'release')
+        self.assertEqual(self.runtime.recent_history(5)[0]['kind'], 'paused')
+        self.source.close = lambda: None
+
+    def test_a_heartbeat_that_finds_the_concession_given_back_is_no_internal_failure(self):
+        self.runtime._acquire(self.runtime._fresh(), force=True)
+        answer = self.provider.frequency_request
+        def given_back(payload):
+            reply = answer(payload)
+            if payload['operation'] == 'status': self.runtime._lease = None  # The run failed meanwhile.
+            return reply
+        self.provider.frequency_request = given_back
+        with self.assertRaises(FrequencyError) as fenced: self.runtime._heartbeat(self.runtime._epoch)
+        self.assertEqual(fenced.exception.code, 'lease-fenced')
+        self.assertNotIn('heartbeat', [r['operation'] for r in self.provider.requests])
+
+    def test_a_report_another_computer_is_reading_is_no_failure_for_the_fox(self):
+        finished = []
+        self.runtime._on_finished = finished.append
+        self.provider.fail_lease = True
+        self.runtime.collect_report()
+        self.assertEqual(finished, [False])
+        self.assertNotIn('report-failed', [e['kind'] for e in self.runtime.recent_history(20)])
+
+    def test_a_concession_held_by_another_computer_is_seen_before_opening_the_smecel(self):
+        answer, catalogs = self.provider.frequency_request, []
+        def held(payload):
+            reply = answer(payload)
+            if payload['operation'] == 'status':
+                reply['lease'] = {'deviceId': 'other', 'fencingToken': 7, 'expiresAt': stamp(self.provider.now + 100)}
+            return reply
+        self.provider.frequency_request = held
+        catalog = self.source.operational_catalog
+        self.source.operational_catalog = lambda storage: catalogs.append(1) or catalog(storage)
+        self.runtime._last_schedule = self.provider.shared_schedule
+        self.assertEqual(self.runtime.collect({'matutino'})['state'], 'reserve')
+        self.assertEqual((catalogs, self.source.reads), ([], 0))
+        self.assertNotIn('lease', [r['operation'] for r in self.provider.requests])
+        self.assertEqual(self.runtime._standby['shifts'], {'matutino'})  # Still takes over if that one stops.
+        # A concession that already lapsed, or this computer's own, stops nothing.
+        self.provider.frequency_request = answer
+        self.assertEqual(self.runtime.collect({'matutino'})['state'], 'ready')
+
+    def test_an_internal_failure_leaves_its_type_and_place_in_the_history_once(self):
+        def broken(): return {}['missing']
+        for _ in range(3):
+            try: broken()
+            except KeyError as error: self.runtime._error(error)
+        entries = [e for e in self.runtime.recent_history(20) if e.get('reason') == 'internal-error']
+        self.assertEqual(len(entries), 1)
+        self.assertRegex(entries[0]['label'], r'^KeyError$')  # Not this program's file: the type alone.
+        self.runtime._error(FrequencyError('unavailable'))  # The network or the Ecossistema: no trace.
+        self.assertEqual(len([e for e in self.runtime.recent_history(20) if e.get('reason') == 'internal-error']), 1)
 
     def test_a_successful_status_clears_a_stale_no_connection_notice(self):
         # The computer woke up before its network: the notice must not stay until the next time.

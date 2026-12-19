@@ -218,7 +218,27 @@ class DesktopAccessTests(unittest.TestCase):
             self.assertIn('generation', result)
             self.assertFalse(result['transmission_enabled'])
             self.assertNotIn('localPaused', result)
+            # Closing the Smecel never leaves a collection nobody paused "Pausada neste computador".
+            self.assertFalse(api._collector.public_status()['localPaused'])
+            self.assertEqual([e['kind'] for e in api._collector.recent_history(5)][:2], ['resumed', 'paused'])
+
+    def test_closing_the_smecel_keeps_a_pause_the_operator_made_and_never_stops_a_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            api = DesktopApi(directory, access=SyntheticAccess())
+            api._collector._active = True
+            api._collector.local_pause(True)
+            api.close_manual_session()
             self.assertTrue(api._collector.public_status()['localPaused'])
+            api._collector.local_pause(False)
+            # A collection in progress: neither closing the dialog nor asking for the class list stops it.
+            epoch = api._collector._epoch
+            api._collector._operation.acquire()
+            try:
+                self.assertEqual(api.close_manual_session()['state'], 'closed')
+                self.assertIn('error', api.prepare_manual_login(2026))
+            finally: api._collector._operation.release()
+            self.assertEqual(api._collector._epoch, epoch)
+            self.assertFalse(api._collector.public_status()['localPaused'])
 
     def test_ui_state_does_not_bypass_native_gate_and_cleanup_remains_available(self):
         class Denied:

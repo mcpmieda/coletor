@@ -34,10 +34,13 @@ BOOTSTRAP_MINIMUM = 8_000
 BUNDLE_PATHS = re.compile(
     r'(app/|ui/|installer/|scripts/bootstrap/|scripts/build_windows_portable\.py\Z'
     r'|requirements-windows-(build|portable)\.txt\Z|docs/PORTABLE_LEIA_ME\.txt\Z)')
+# Inside ui/ but never in the compiled interface: its tests and the lint and audit settings. A change
+# to these alone made every computer download and reinstall an identical program.
+NOT_BUNDLED = re.compile(r'ui/(src/.+\.test\.tsx?|eslint\.config\.js|audit-exceptions\.json)\Z')
 
 
 def touches_bundle(paths) -> bool:
-    return any(BUNDLE_PATHS.match(path) for path in paths if path)
+    return any(BUNDLE_PATHS.match(path) and not NOT_BUNDLED.match(path) for path in paths if path)
 
 
 def publish_decision(*, newer_head_changes, since_release_changes) -> str:

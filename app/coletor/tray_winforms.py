@@ -66,6 +66,8 @@ class WindowsFormsTray:
         self._last_icon = self._window_icon = None
         self._frame_updates = 0
         self._quitting = self._told_hidden = False
+        self._memory_asked = self._memory_level = None
+        self._visible_told = None  # What the panel was last told about its own visibility.
 
     def _invoke(self, callback):
         from System import Action
@@ -165,10 +167,10 @@ class WindowsFormsTray:
         self._paint_icon()
         self._visibility_changed()
 
-    def _effective_activity(self, snapshot):
+    def _effective_activity(self, snapshot, status=None):
         """Window activity, plus the unattended collection the window does not drive."""
         activity = snapshot["activity"]
-        status = self._collector_status() or {}
+        if status is None: status = self._collector_status() or {}
         state = status.get("state")
         if state == "collecting": return "reading"
         if activity == "idle" and state in {"error", "login-required"} and not offline(status): return "error"
@@ -210,15 +212,18 @@ class WindowsFormsTray:
         except Exception:
             return None
 
-    def _update_text(self):
-        text = tray_text(self._collector_status(), self._current_activity)
+    def _update_text(self, status=None):
+        text = tray_text(self._collector_status() if status is None else status, self._current_activity)
         # The menu header reads the live status itself when the menu opens.
         if self._notify.Text != text: self._notify.Text = text
 
     def _poll_tick(self, *_):
         if self._disposed or self._notify is None: return
-        if self._effective_activity(self._state.snapshot()) != self._current_activity: self._refresh()
-        else: self._update_text()
+        # One reading of the collector's state each second serves both questions (in "Somente as
+        # escolhidas" each reading opens the file of the chosen classes).
+        status = self._collector_status() or {}
+        if self._effective_activity(self._state.snapshot(), status) != self._current_activity: self._refresh()
+        else: self._update_text(status)
 
     def notify(self, title, text, icon="Warning"):
         """Balloon beside the clock; clicking it opens the window."""
@@ -257,8 +262,27 @@ class WindowsFormsTray:
         core = self._form.browser.webview.CoreWebView2
         if core is not None:
             visible = bool(self._form.Visible) and self._form.WindowState != FormWindowState.Minimized
+            # Told only when it changes: every step of a border being dragged, and every change of
+            # the collector's state, repeated it, and the panel asks the Ecossistema at each one.
+            if visible == self._visible_told: return
+            self._visible_told = visible
             core.ExecuteScriptAsync("window.__coletorWindowVisible=" + str(visible).lower()
                 + ";window.dispatchEvent(new Event('coletorwindowvisibility'));true")
+            self._ask_memory_level(core, "normal" if visible else "low")
+
+    def _ask_memory_level(self, core, level):
+        """A hidden or minimized panel asks WebView2 to give memory back: the panel stays loaded and
+        its scripts keep running (the Coletor sits beside the clock all day; measured 18/12/2026: 360 MB
+        hidden, 295 MB once asked). Shown again, it gets the normal level. Asked only on a change."""
+        if level == self._memory_asked: return
+        self._memory_asked = level
+        try:
+            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
+            core.MemoryUsageTargetLevel = Level.Low if level == "low" else Level.Normal
+        except Exception:
+            self._memory_level = None  # A WebView2 Runtime without this setting: the panel stays as it is.
+        else:
+            self._memory_level = level
 
     def _open(self, *_):
         from System.Windows.Forms import FormWindowState

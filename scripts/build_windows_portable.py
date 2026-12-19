@@ -90,6 +90,24 @@ def ui_license_notices(destination):
     (destination / "LICENCAS-UI.txt").write_text("\n\n-----\n\n".join(notices), encoding="utf-8")
 
 
+# What the locked packages bring that the installed Coletor never runs: Playwright's own developer
+# screens (trace viewer, recorder, HTML report, dashboard), its TypeScript declarations, its browser
+# installation scripts (the Coletor opens the computer's Edge) and its synchronous API (the worker
+# uses the asynchronous one); greenlet's test suite; the console launchers pip writes.
+UNUSED_PACKAGE_PARTS = ("playwright/driver/package/lib/vite", "playwright/driver/package/types",
+                        "playwright/driver/package/bin", "playwright/sync_api", "greenlet/tests", "bin")
+
+
+def remove_unused_package_parts(site, parts=UNUSED_PACKAGE_PARTS):
+    """Delete them before the inventory is written. A part that is not there stops the build: a
+    new package version moved it, and this list must follow instead of quietly doing nothing."""
+    for part in parts:
+        path = site / part
+        if not path.is_dir():
+            raise ValueError("Unused package part not found: " + part)
+        shutil.rmtree(path)
+
+
 LAUNCHER = "ColetorFrequencia.exe"
 COMPILER = "csc.exe"
 
@@ -251,6 +269,7 @@ def build(output, source_commit):
     subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
         "--no-warn-script-location", "--no-compile", "--require-hashes", "--no-build-isolation", "--target", str(site),
         "--index-url", "https://pypi.org/simple", "-r", str(ROOT / "requirements-windows-portable.txt")], check=True)
+    remove_unused_package_parts(site)
     # Only application code and built static UI; no diaries, captures or profiles.
     app = runtime / "app/coletor"
     app.mkdir(parents=True)
@@ -301,7 +320,8 @@ def build(output, source_commit):
 def validate_tray_evidence(report):
     common = {"native_window_visible", "native_tray_registered", "native_menu_visible",
               "same_window_after_repeated_show_hide", "left_click_and_double_click_restore_same_window",
-              "idle_motion_gentle", "window_icon_follows_fox", "fox_icon_shown", "native_exit_removed_icon_and_timer", "window_closed", "visible_ui_healthy", "unregistered_tray_cannot_hide", "hidden_and_minimized_panel_motion_stops"}
+              "idle_motion_gentle", "window_icon_follows_fox", "fox_icon_shown", "native_exit_removed_icon_and_timer", "window_closed", "visible_ui_healthy", "unregistered_tray_cannot_hide", "hidden_and_minimized_panel_motion_stops",
+              "hidden_panel_gives_memory_back"}
     extended = {"menu_header_shows_live_status", "menu_collect_and_pause_reach_collector", "actual_collection_state",
                 "collect_disabled_while_collecting", "reading_animation_bounded", "reduced_motion_stops_native_timer",
                 "error_state_static_and_generic", "menu_header_flags_error", "menu_notifications_and_logs"}

@@ -118,7 +118,7 @@ class PortableBuildTests(unittest.TestCase):
                   "menu_header_shows_live_status", "menu_collect_and_pause_reach_collector", "actual_collection_state",
                   "collect_disabled_while_collecting", "reading_animation_bounded", "reduced_motion_stops_native_timer",
                   "error_state_static_and_generic", "menu_header_flags_error", "menu_notifications_and_logs", "visible_ui_healthy", "unregistered_tray_cannot_hide", "hidden_and_minimized_panel_motion_stops",
-                  "active_collection_close_hides"}
+                  "hidden_panel_gives_memory_back", "active_collection_close_hides"}
         report = {"test":"portable_windows_tray", "status":"passed", "cleanup":{"verified":True,"remaining_processes":0},
                   "only_nonsecret_settings_retained":True, "workers":[{"scenario":s,"status":"passed","cleanup":{"verified":True,"remaining_processes":0},"checks":{k:True for k in checks}} for s in ("quit","close")]}
         builder.validate_tray_evidence(report)
@@ -129,6 +129,20 @@ class PortableBuildTests(unittest.TestCase):
                 report["workers"][index]["checks"][name]=True
         report["cleanup"]["remaining_processes"]=1
         with self.assertRaisesRegex(ValueError,"tray"): builder.validate_tray_evidence(report)
+
+    def test_unused_package_parts_are_removed_and_a_missing_one_stops_the_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            site = Path(temporary)
+            for part in builder.UNUSED_PACKAGE_PARTS:
+                (site / part).mkdir(parents=True)
+                (site / part / "file").write_text("x")
+            kept = site / "playwright/driver/package/lib/coreBundle.js"
+            kept.write_text("x")
+            builder.remove_unused_package_parts(site)
+            self.assertFalse(any((site / part).exists() for part in builder.UNUSED_PACKAGE_PARTS))
+            self.assertTrue(kept.is_file())
+            with self.assertRaisesRegex(ValueError, "not found"):
+                builder.remove_unused_package_parts(site)
 
     def test_runtime_url_and_hash_are_pinned(self):
         self.assertTrue(builder.PYTHON_URL.startswith("https://www.python.org/ftp/python/"))

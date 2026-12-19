@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL
 from .class_selection import ORIGIN
+from .limits import ACADEMIC_YEAR
 
 GRADE_PATH = "/sistema/escola/grade.php"
 WEEKDAYS = ("SEGUNDA", "TERÇA", "QUARTA", "QUINTA", "SEXTA")
@@ -83,7 +84,7 @@ def _class_id(links):
     return next(iter(ids))
 
 
-def schedule_from_observation(value, year=2026):
+def schedule_from_observation(value, year=ACADEMIC_YEAR):
     """{class_id: {'title', 'lessons': [{'weekday' 1-5, 'slot' 1-6, 'subject'}]}} for every block."""
     if (type(value) is not dict or not matches_grade(value.get("url")) or value.get("password_form")
             or value.get("context_organization") is not True or value.get("context_school") is not True

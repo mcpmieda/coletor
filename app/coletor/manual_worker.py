@@ -139,6 +139,14 @@ LIST_SETTLE_MS = 20000
 ANSWER_MARGIN_SECONDS = 10
 LIST_ANSWER_SECONDS = (PAGE_TIMEOUT_MS + LIST_SETTLE_MS) // 1000 + ANSWER_MARGIN_SECONDS
 DIARY_ANSWER_SECONDS = LIST_ANSWER_SECONDS + PAGE_TIMEOUT_MS // 1000
+# How long one action on a page (a click, a field filled) may take.
+ACTION_TIMEOUT_MS = 15000
+# The same rule for the two commands that still had a limit shorter than the worker's own: opening
+# (the worker, its driver and Edge start, the proxy is checked, the first page loads) and signing in
+# (the login page, three actions, the page after the form).
+START_SECONDS = 20
+OPEN_ANSWER_SECONDS = START_SECONDS + PAGE_TIMEOUT_MS // 1000 + ANSWER_MARGIN_SECONDS
+LOGIN_ANSWER_SECONDS = (2 * PAGE_TIMEOUT_MS + 3 * ACTION_TIMEOUT_MS) // 1000 + ANSWER_MARGIN_SECONDS
 # A class's diary of the list's session, read without opening it: the same request (same origin,
 # same session), its text parsed by the browser into a document that runs no script, loads nothing
 # and is never laid out, then cleaned exactly as the open page is. Opening the page made the
@@ -184,7 +192,7 @@ async def sign_in(page, email, password, *, reload=True):
         await page.click(LOGIN_OPENER)
     await page.fill(user, email)
     await page.fill(secret, password)
-    async with page.expect_navigation(wait_until="domcontentloaded", timeout=30000):
+    async with page.expect_navigation(wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS):
         await page.click(submit)
     return {"logged_in": await page.locator('input[type="password"]').count() == 0}
 
@@ -262,7 +270,7 @@ def configure_page(page):
     # page event too, including an aborted first navigation that stays blank.
     page.context.on("page", close_other_page)
     page.on("download", cancel_download)
-    page.set_default_timeout(15000)
+    page.set_default_timeout(ACTION_TIMEOUT_MS)
     page.set_default_navigation_timeout(PAGE_TIMEOUT_MS)
 
 
@@ -335,7 +343,7 @@ class BrowserWorker:
             self._job.assign(self._process.pid)
         initial = {"command": "open", "url": url, "hidden": self.hidden is True}
         if self._storage_state is not None: initial['storage_state'] = self._storage_state
-        self._rpc(initial)
+        self._rpc(initial, timeout=OPEN_ANSWER_SECONDS)
         self._storage_state = None
 
     def discover(self, year):
@@ -367,7 +375,8 @@ class BrowserWorker:
 
     def login(self, email, password):
         # Same private pipe as captures; the reply carries only a boolean.
-        return self._rpc({"command": "login", "email": email, "password": password}, timeout=60).get("logged_in") is True
+        return self._rpc({"command": "login", "email": email, "password": password},
+                         timeout=LOGIN_ANSWER_SECONDS).get("logged_in") is True
 
     def export_state(self):
         # This private pipe is never the privileged webview bridge.

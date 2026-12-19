@@ -17,6 +17,8 @@ using System.Windows.Forms;
 static class Launcher
 {
     const string Module = "coletor.portable";
+    // DBG_TERMINATE_PROCESS: the exit code of a process Windows closed with the session.
+    const int SessionEnded = 0x40010004;
 
     static int Failed(string code, int exitCode, bool background)
     {
@@ -99,7 +101,10 @@ static class Launcher
             {
                 if (child == null) return Failed("runtime-not-started", 1, background);
                 child.WaitForExit();
-                return child.ExitCode == 0 ? 0 : Failed("runtime-exit", child.ExitCode, background);
+                // Windows ending the session (shutdown, sign-out) stops the program with this code:
+                // no start failure, and no "reinstall" message over the shutdown screen.
+                bool sessionEnded = child.ExitCode == SessionEnded;
+                return child.ExitCode == 0 ? 0 : Failed("runtime-exit", child.ExitCode, background || sessionEnded);
             }
         }
         catch (Win32Exception error)

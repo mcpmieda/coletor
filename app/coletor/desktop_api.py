@@ -25,8 +25,10 @@ ALERTS = {
     'CENTER_CLASSES_REQUIRED': ('Turmas ainda não importadas', 'Importe a Relação e o Relatório no Centro de Administração.'),
     'NO_SELECTED_CLASSES': ('Nenhuma turma escolhida', 'Abra o Coletor, entre no Smecel e marque as turmas.'),
     'SOURCE_CLASS_UNAVAILABLE': ('Turma fora da lista do Smecel', 'Uma turma escolhida não apareceu na lista do Smecel.'),
-    'lease-fenced': ('Coleta interrompida', 'Abra o Coletor para descartar o lote pendente e coletar de novo.'),
-    'revision-conflict': ('Coleta interrompida', 'Abra o Coletor para descartar o lote pendente e coletar de novo.'),
+    'lease-fenced': ('Coleta interrompida', 'A coleta parou no meio. A próxima continua sozinha.'),
+    'revision-conflict': ('Coleta interrompida', 'Os dados mudaram no Ecossistema durante o envio. A próxima coleta lê de novo sozinha.'),
+    'source-invalid': ('Coleta parada', 'O Ecossistema recusou o diário de uma turma. Abra o Coletor e use Coletar agora depois de conferir a Importação.'),
+    'identity-review': ('Coleta parada', 'Uma turma precisa de ligação no Centro. Confira a Importação e use Coletar agora.'),
     'not-authorized': ('Acesso do computador negado', 'Entre novamente no Ecossistema pelo Coletor.'),
     'PROTECTED_STORAGE_UNAVAILABLE': ('Proteção do Windows indisponível', 'O Coletor não conseguiu proteger os dados neste computador.'),
     'PROTECTED_STORAGE_LIMIT': ('Fila de envio cheia', 'Confira a conexão com a internet.'),
@@ -37,6 +39,7 @@ ALERTS = {
 
 
 LOGON_TASK = r'\EcossistemaEscolar\ColetorFrequencia'
+MANUAL_BUSY = {'error': 'Há uma coleta em andamento. Aguarde terminar ou pause neste computador antes de alterar a sessão.'}
 
 
 def starts_with_windows():
@@ -57,18 +60,19 @@ def native_local_recovery_confirmation(summary):
         return datetime.fromtimestamp(value).strftime('%d/%m/%Y %H:%M') if type(value) in {int,float} else 'desconhecida'
     amount=summary['count']
     quantity='quantidade desconhecida' if amount is None else f'{amount} lote(s)'
-    warning=('O conteudo cifrado nao pode ser aberto com esta autorizacao. '
-             'Quantidade e datas desconhecidas.\\n\\n' if summary['unreadable'] else '')
-    message=(f'ATENCAO: {quantity} aguardando recibo.\\n'
-             f'Primeiro: {when(summary["oldest"])}\\nUltimo: {when(summary["newest"])}\\n\\n'
+    warning=('O conteúdo cifrado não pode ser aberto com esta autorização. '
+             'Quantidade e datas desconhecidas.\n\n' if summary['unreadable'] else '')
+    message=(f'ATENÇÃO: {quantity} aguardando recibo.\n'
+             f'Primeiro: {when(summary["oldest"])}\nÚltimo: {when(summary["newest"])}\n\n'
              +warning+
-             'O dispositivo nao pode consultar recibos neste momento. O descarte LOCAL '
-             'pode perder marcacoes ainda nao recebidas pelo Ecossistema. '
-             'Apenas a fila deste computador sera excluida.\\n\\n'
+             'O dispositivo não pode consultar recibos neste momento. O descarte LOCAL '
+             'pode perder marcações ainda não recebidas pelo Ecossistema. '
+             'Apenas a fila deste computador será excluída.\n\n'
              'Confirma DESCARTAR definitivamente esses lotes locais?')
-    # Default button is No; only an explicit native Windows Yes can erase.
+    # Default button is No; only an explicit native Windows Yes can erase. Shown in front of every
+    # window (0x10000 | 0x40000): hidden behind one, it kept the collection waiting for an answer.
     return ctypes.windll.user32.MessageBoxW(None,message,
-        'CONFIRMAR descarte local de frequencia — Coletor',0x4 | 0x30 | 0x100)==6
+        'CONFIRMAR descarte local de frequência — Coletor',0x4 | 0x30 | 0x100 | 0x10000 | 0x40000)==6
 
 
 def windows_reduced_motion():
@@ -164,6 +168,8 @@ class DesktopApi(PreviewApi):
         # One at a time: the opening of the program and a new authorization may both ask for it.
         with self._resume_guard:
             if self._resume_thread is not None and self._resume_thread.is_alive(): return
+            # A logout ended the retries of that access; this is another one (signed in again).
+            self._resume_stop.clear()
             self._resume_thread = threading.Thread(target=self._resume_collection, name='collector-resume', daemon=True)
             self._resume_thread.start()
 
@@ -451,6 +457,9 @@ class DesktopApi(PreviewApi):
             self._collector._operation.release()
 
     def prepare_manual_login(self, year):
+        # Refused before anything is paused: pausing first stopped the collection in progress, and
+        # only then was the request refused for that very collection.
+        if self._collector._operation.locked(): return dict(MANUAL_BUSY)
         status = self._collector.public_status()
         if status['active'] and not status['localPaused']:
             # Choosing classes borrows the Smecel session: pause only for the
@@ -476,7 +485,9 @@ class DesktopApi(PreviewApi):
         result = self._manual(lambda: self._manual_session.discover(generation, confirmed))
         if 'catalog' not in result and confirmed is True:
             # The list redirects to Smecel's login when the session expired: use the saved login.
-            credential = self._collector.saved_credential()
+            # A login the Smecel refused is never typed again by a click: repeating it can lock the account.
+            refused = self._collector.public_status().get('code') == 'SOURCE_LOGIN_FAILED'
+            credential = None if refused else self._collector.saved_credential()
             if credential:
                 def signed():
                     self._manual_session.sign_in(credential)
@@ -499,8 +510,7 @@ class DesktopApi(PreviewApi):
         return self._reading(lambda: self._manual(lambda: self._manual_session.capture_selected(generation, class_id, confirmed)))
 
     def _manual(self, work):
-        if self._collector._operation.locked():
-            return {'error': 'Há uma coleta em andamento. Aguarde terminar ou pause neste computador antes de alterar a sessão.'}
+        if self._collector._operation.locked(): return dict(MANUAL_BUSY)
         try:
             return work()
         except SessionError as error:
@@ -516,11 +526,18 @@ class DesktopApi(PreviewApi):
         return self._manual(lambda: self._manual_session.open(generation, confirmed, can_sign_in))
 
     def close_manual_session(self):
-        if self._collector.public_status()['active']:
+        status = self._collector.public_status()
+        if status['active']:
+            # A collection in progress owns the Smecel session: closing the dialog never stops it.
+            if self._collector._operation.locked(): return self._manual_session.status()
             # Pausing collection closes its source session. The desktop caller
             # expects ManualStatus, never a frequency CollectorStatus.
+            # Only for the closing: a collection the operator had not paused goes on afterwards
+            # (it stayed "Pausada neste computador" until someone noticed and resumed it).
+            if not status['localPaused']: self._paused_for_choice = True
             result = self._operational(lambda: self._collector.local_pause(True))
             if 'error' in result:
+                self._paused_for_choice = False
                 return result
             closed = self._manual_session.status()
         else:

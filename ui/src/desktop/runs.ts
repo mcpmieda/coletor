@@ -217,6 +217,7 @@ const REASON_TEXT: Record<string, string> = {
   'list-reload-failed': 'Depois da falha, a lista de turmas do Smecel também não abriu: o Smecel parece fora do ar.',
   'two-in-a-row': 'Dois diários seguidos não abriram: o Smecel parece fora do ar.',
   'browser-closing': 'O navegador da coleta anterior ainda estava fechando; a leitura é tentada de novo no próximo horário.',
+  'internal-error': 'Erro interno do Coletor. Informe ao suporte o local indicado.',
 };
 
 /** The specific cause when the collector knows it, else the general one of the code. */

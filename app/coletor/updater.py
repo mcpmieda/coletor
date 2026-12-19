@@ -42,6 +42,11 @@ FIRST_CHECK_SECONDS = 120
 # 17/11/2026). Installing still waits for a moment with no collection running or about to start.
 CHECK_EVERY_SECONDS = 30 * 60
 SAFE_RETRY_SECONDS = 60
+# A Release this recent waits: several come out minutes apart when changes are merged one after the
+# other (five in 37 minutes on 18/12/2026), and each one installed is 39 MB downloaded and the whole
+# program rewritten. Only the last of a burst is installed, once it is this old. Not for a check a
+# person asked for in Ajustes.
+RELEASE_SETTLE_SECONDS = 15 * 60
 TIMEOUT_SECONDS = 60
 BATTERY_MINIMUM = 40
 DISK_FACTOR = 4
@@ -116,6 +121,17 @@ def check_publisher(data, manifest):
         if not isinstance(asset.get('uploader'), dict) or asset['uploader'].get('login') != PUBLISHER:
             raise UpdateError('untrusted-release')
     if found[manifest['arquivo']].get('size') != manifest['tamanho']: raise UpdateError('bad-release')
+
+
+def settle_wait(data, now):
+    """Seconds until the Release of this answer is RELEASE_SETTLE_SECONDS old; 0 when it already is,
+    when the answer does not say when it was published, or when this computer's clock is behind it."""
+    try:
+        published = json.loads(data.decode('utf-8')).get('published_at')
+        from datetime import datetime
+        age = now - datetime.fromisoformat(published.replace('Z', '+00:00')).timestamp()
+    except (ValueError, AttributeError, TypeError, OverflowError): return 0
+    return RELEASE_SETTLE_SECONDS - age if 0 <= age < RELEASE_SETTLE_SECONDS else 0
 
 
 def _connect(host):
@@ -336,11 +352,13 @@ def setup_arguments(log):
     return [*SETUP_ARGUMENTS, f'/LOG={log}']
 
 
-def resume_command(path, log):
-    return subprocess.list2cmdline([str(path), *setup_arguments(log), RESUME_ARGUMENT])
+def resume_command(path):
+    # Without the log's path: Windows documents 260 characters for a RunOnce command, and with it a
+    # user name of 18 letters went past them.
+    return subprocess.list2cmdline([str(path), *SETUP_ARGUMENTS, RESUME_ARGUMENT])
 
 
-def schedule_resume(path, log):
+def schedule_resume(path):
     """If Windows turns off mid-install, the next sign-in runs the same installer again.
 
     The '!' keeps the RunOnce value until that run ends. The installer deletes it when it ends
@@ -348,7 +366,7 @@ def schedule_resume(path, log):
     sign-in, so it never starts from a half-replaced folder (installer/launcher/ColetorFrequencia.cs)."""
     import winreg
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_ONCE_KEY, 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, RESUME_VALUE, 0, winreg.REG_SZ, resume_command(path, log))
+        winreg.SetValueEx(key, RESUME_VALUE, 0, winreg.REG_SZ, resume_command(path))
 
 
 def cancel_resume():
@@ -379,7 +397,7 @@ def clear_stale_resume():
 def launch_setup(path):
     """Start the installer on its own: it outlives this app, which it asks to quit."""
     log = path.parent / INSTALL_LOG
-    schedule_resume(path, log)
+    schedule_resume(path)
     flags = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
     breakaway = getattr(subprocess, 'CREATE_BREAKAWAY_FROM_JOB', 0)
     command = [str(path), *setup_arguments(log)]
@@ -442,6 +460,8 @@ class Updater:
         self._safe_now, self._launch, self._fetch, self._download = safe_now, launch, fetch, download
         self._power, self._space, self._clock = power, space, clock
         self._attempts = Attempts(self._folder, clock)
+        self._rejected = None  # SHA-256 of a download this opening refused (see check_once).
+        self._retry_in = None  # Seconds to the next check when it must come sooner than usual.
         self._stop = threading.Event()
         self._thread = None
 
@@ -484,6 +504,17 @@ class Updater:
         self._wake.set()
         return {'state': 'found', 'version': manifest['versao']}
 
+    def _checked(self):
+        """One check of the loop, as its result. A request from Ajustes holds for this check alone:
+        left set by a check that failed (no network), the next automatic one installed with a
+        collection about to start."""
+        asked = self._asked
+        try: return 'started' if self.check_once() else 'current'
+        except UpdateError as error: return str(error)
+        except Exception as error: return type(error).__name__
+        finally:
+            if asked: self._asked = False
+
     def _loop(self):
         try: remove_other_setups(self._folder, up_to=parse_version(self._current))  # Even offline.
         except OSError: pass
@@ -494,11 +525,9 @@ class Updater:
         if folder is not None and not installer_running(): remove_leftovers(folder, self._current)
         while True:
             # After a started installer the app normally quits; still running later means it failed.
-            try: result = 'started' if self.check_once() else 'current'
-            except UpdateError as error: result = str(error)
-            except Exception as error: result = type(error).__name__
-            self._note(result)
-            if self._pause(CHECK_EVERY_SECONDS): return
+            self._note(self._checked())
+            wait, self._retry_in = self._retry_in or CHECK_EVERY_SECONDS, None
+            if self._pause(wait): return
 
     def _note(self, result):
         """Last check and its result only (no URL, path or content): what a support visit looks at."""
@@ -519,7 +548,15 @@ class Updater:
             self._attempts.clear()
             return False
         if not self._asked and not self._attempts.allowed(version): raise UpdateError('waiting-after-failed-install')
-        check_publisher(self._fetch(RELEASE_URL.format(version=version), RELEASE_LIMIT), manifest)
+        # A file already downloaded and refused is not downloaded again every half hour (39 MB each
+        # time) while the Release still names that same file.
+        if manifest['sha256'] == self._rejected: raise UpdateError('untrusted-signature')
+        release = self._fetch(RELEASE_URL.format(version=version), RELEASE_LIMIT)
+        check_publisher(release, manifest)
+        settling = 0 if self._asked else settle_wait(release, self._clock())
+        if settling:
+            self._retry_in = settling + 5  # Looked at again as soon as it is old enough.
+            raise UpdateError('settling')
         remove_other_setups(self._folder, keep=manifest['arquivo'])
         if not self._space(self._folder, manifest['tamanho']): raise UpdateError('disk-full')
         setup = self._download(manifest, self._folder)
@@ -527,6 +564,7 @@ class Updater:
         # A workflow on any branch can write a Release as github-actions[bot], but only main can sign.
         if self._signer(setup) not in SIGNERS:
             setup.unlink(missing_ok=True)
+            self._rejected = manifest['sha256']
             raise UpdateError('untrusted-signature')
         waited = False
         while not ((self._idle_now() if self._asked else self._safe_now()) and self._power()):
@@ -540,6 +578,8 @@ class Updater:
             except UpdateError: newest = version
             if parse_version(newest) > parse_version(version): return self.check_once()
         self._asked = False
-        self._attempts.record(version)
+        # Counted once the installer really started: one that Windows refused to start (or whose
+        # sign-in entry could not be written) used up the three tries without ever running.
         self._launch(setup)
+        self._attempts.record(version)
         return True

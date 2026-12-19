@@ -36,7 +36,11 @@ UsePreviousAppDir=yes
 ; Same name as INSTALLER_MUTEX in app/coletor/updater.py.
 SetupMutex=EcossistemaEscolar.ColetorFrequencia.Instalador
 SetupLogging=no
-UninstallLogMode=append
+; Each update writes the uninstall record of the version it installs, in place of the previous one.
+; Appended (the default), it grew with every automatic update: 16.5 MB on 18/12/2026 after the 43
+; installations of one computer. What an earlier version left in the program folder is deleted by
+; the Coletor itself at its next opening (app/coletor/leftovers.py).
+UninstallLogMode=overwrite
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -51,6 +55,11 @@ Type: files; Name: "{userstartup}\Coletor de Frequência.lnk"
 ; The app is called just "Coletor" since 05/11/2026: the old shortcuts go.
 Type: files; Name: "{autoprograms}\Coletor de Frequência.lnk"
 Type: files; Name: "{autodesktop}\Coletor de Frequência.lnk"
+
+[UninstallDelete]
+; What Python writes beside the modules as it runs (__pycache__) is in no installation record: without
+; this the program folder stayed behind an uninstallation. No data of the user lives in it.
+Type: filesandordirs; Name: "{app}\programa"
 
 [Files]
 Source: "{#BundleRoot}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
