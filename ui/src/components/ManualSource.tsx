@@ -19,7 +19,6 @@ export interface ManualBridge {
   open_manual_session(generation: number, confirmed: boolean): Promise<ManualStatus | Failure>;
   discover_manual_classes(generation: number, confirmed: boolean): Promise<CatalogReply | Failure>;
   save_manual_class_selection(generation: number, ids: string[], revision: number): Promise<CatalogReply | Failure>;
-  clear_manual_class_selection(generation: number, revision: number): Promise<CatalogReply | Failure>;
   close_manual_session(): Promise<ManualStatus | Failure>;
   get_manual_session_status(): Promise<ManualStatus>;
 }
@@ -30,7 +29,7 @@ function checked<T>(result: T | Failure): T {
 async function bridge(): Promise<ManualBridge> {
   const api = await nativeApi();
   if (!api?.prepare_manual_login || !api.discover_manual_classes) {
-    throw new Error('O acesso ao Smecel está disponível no programa Windows. Aqui você pode conferir arquivos e exemplos.');
+    throw new Error('O Coletor não terminou de abrir. Feche e abra de novo.');
   }
   return api as ManualBridge;
 }

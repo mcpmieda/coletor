@@ -61,7 +61,7 @@ export default function FoxPet({ mood }: Readonly<{ mood: FoxMood }>) {
   }, [mood]);
   const activity = foxActivity(mood, bubble);
   return (
-    <div className="fox-sidebar relative pt-10">
+    <div className="relative pt-10">
       {/* Always in the tree so screen readers announce each notice. */}
       <div role="status" aria-live={bubble?.kind === 'danger' ? 'assertive' : 'polite'} className="sr-only">
         {bubble && bubble.kind !== 'chat' ? bubble.text : ''}
@@ -72,7 +72,7 @@ export default function FoxPet({ mood }: Readonly<{ mood: FoxMood }>) {
           {bubble.text}
         </div>
       )}
-      <FoxCompanion activity={activity} caption={false} onPet={() => say(pickPhrase('pet'), 3500)} />
+      <FoxCompanion activity={activity} onPet={() => say(pickPhrase('pet'), 3500)} />
     </div>
   );
 }

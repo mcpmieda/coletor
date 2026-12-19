@@ -1,7 +1,5 @@
-import { useEffect, useState } from 'react';
-import { readLocalTheme, saveLocalTheme } from './localSettings';
+import { useEffect } from 'react';
 export type ThemeMode = 'system' | 'light' | 'dark';
-export function readTheme(): ThemeMode { return readLocalTheme(); }
 export function paintTheme(mode: ThemeMode) {
   const dark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.classList.toggle('dark', dark);
@@ -18,14 +16,13 @@ export function usePaintedTheme(mode: ThemeMode | undefined) {
     return () => media.removeEventListener('change', listener);
   }, [mode]);
 }
-export function useTheme() {
-  const [mode, setMode] = useState<ThemeMode>(readTheme);
-  const [notice, setNotice] = useState('');
-  usePaintedTheme(mode);
-  function change(next: ThemeMode) {
-    setMode(next); setNotice('');
-    void saveLocalTheme(next).catch(() => setNotice('Tema aplicado só nesta sessão. Não foi possível salvar.'));
-  }
-  return [mode, change, notice] as const;
+/** The theme saved on this computer; the one of Windows when the Coletor does not say (a protected
+ *  answer: refused until the access is confirmed). */
+export async function savedTheme(): Promise<ThemeMode> {
+  try {
+    const reply = await window.pywebview?.api.get_local_settings?.();
+    const theme = reply && 'settings' in reply ? reply.settings?.theme : undefined;
+    if (theme === 'light' || theme === 'dark' || theme === 'system') return theme;
+  } catch { /* Painted as "system" below. */ }
+  return 'system';
 }
-

@@ -1,14 +1,14 @@
 /** Deterministic, bounded animation policy. It never schedules collection work. */
-export type FoxActivity = 'idle' | 'reading' | 'review' | 'error';
+export type FoxActivity = 'idle' | 'reading' | 'error';
 type FoxPose ='idle' | 'blink' | 'ears' | 'tail-left' | 'tail-right' | 'curious' | 'sleep' | 'happy';
-type FoxAction ='idle' | 'blink' | 'ears' | 'tail' | 'curious' | 'hop' | 'walk' | 'sleep' | 'wake' | 'reading' | 'review' | 'error' | 'pet';
+type FoxAction ='idle' | 'blink' | 'ears' | 'tail' | 'curious' | 'hop' | 'walk' | 'sleep' | 'wake' | 'reading' | 'error' | 'pet';
 export const POSE_POSITION: Record<FoxPose, readonly [number,number]> = { idle:[0,0], blink:[1,0], ears:[2,0], curious:[3,0], 'tail-left':[0,1], 'tail-right':[1,1], sleep:[2,1], happy:[3,1] };
 export const POSES: Record<FoxAction, readonly FoxPose[]> = {
   idle: ['idle'], blink: ['idle','blink','idle'], ears: ['idle','ears','idle','ears','idle'],
   tail: ['idle','tail-left','tail-right','tail-left','idle'], curious: ['idle','curious','blink','curious','idle'],
   hop: ['idle','curious','idle'], walk: ['tail-left','tail-right','tail-left','tail-right','idle'],
   sleep: ['sleep'], wake: ['sleep','curious','blink','idle'],
-  reading: ['curious','tail-left','curious','tail-right'], review: ['curious','blink','idle'],
+  reading: ['curious','tail-left','curious','tail-right'],
   error: ['curious','ears','curious','idle'], pet: ['curious','happy','happy','blink','idle'],
 };
 interface FoxAnimation { action: FoxAction; frame: number; activity: FoxActivity; delay: number | null }

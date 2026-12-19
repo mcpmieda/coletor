@@ -12,16 +12,18 @@ class DesktopAccessTests(unittest.TestCase):
             api = DesktopApi(directory)
             api._manual_session.prepare_login = Mock(side_effect=AssertionError('must not prepare'))
             api._settings.update = Mock(side_effect=AssertionError('must not save'))
-            for result in [api.load_demo(), api.preview_html('private-html', '11', 2026),
-                           api.prepare_manual_login(2026), api.get_manual_class_selection_preferences(),
-                           api.get_local_settings(), api.save_theme('dark'), api.save_schedule({}),
-                           api.get_collector_history(), api.save_source_credential('a@escola.invalid', 'x'),
+            for result in [api.prepare_manual_login(2026), api.get_manual_class_selection_preferences(),
+                           api.get_local_settings(), api.save_theme('dark'),
+                           api.get_collector_history(), api.save_source_credential('a@escola.invalid', 'private-password'),
                            api.forget_source_credential(), api.discover_manual_classes(1, True),
-                           api.save_manual_class_selection(1, ['11'], 0), api.capture_selected_class(1, '11', True),
-                           api.clear_manual_class_selection(1, 0), api.open_manual_session(1, True),
-                           api.get_manual_session_status(), api.get_desktop_status(), api.hide_window(), api.set_tray_context({})]:
+                           api.save_manual_class_selection(1, ['11'], 0), api.open_manual_session(1, True),
+                           api.get_manual_session_status(), api.get_desktop_status(), api.hide_window(), api.set_tray_context({}),
+                           api.save_browser_preference(True), api.save_classes_mode('chosen'), api.save_notifications(False),
+                           api.check_for_update(), api.get_collector_status(), api.activate_collector(), api.collect_now(),
+                           api.collect_report_now(), api.pause_collector(True), api.pause_report(True),
+                           api.save_shared_schedule(1, {}), api.save_report_schedule(1, None)]:
                 self.assertEqual(result['code'], 'ACCESS_REQUIRED')
-                self.assertNotIn('private-html', str(result))
+                self.assertNotIn('private-password', str(result))
             api._manual_session.prepare_login.assert_not_called()
             api._settings.update.assert_not_called()
 
@@ -250,7 +252,7 @@ class DesktopAccessTests(unittest.TestCase):
                 return None
         with tempfile.TemporaryDirectory() as directory:
             api = DesktopApi(directory, access=Denied())
-            self.assertEqual(api.load_demo()['code'], 'ACCESS_REQUIRED')
+            self.assertEqual(api.get_local_settings()['code'], 'ACCESS_REQUIRED')
             self.assertFalse(api.get_institutional_access_status()['authorized'])
             self.assertEqual(api.close_manual_session()['state'], 'closed')
             self.assertEqual(api.logout_institutional_access(), {'ok': True})

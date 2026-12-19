@@ -50,7 +50,8 @@ class ClassFlowTests(unittest.TestCase):
         self.assertFalse(self.session.has_saved_class_selection())
         saved = self.session.save_choices(gen, ['12'], listed['selection_revision'])
         self.assertTrue(self.session.has_saved_class_selection())
-        self.session.save_choices(gen, [], saved['selection_revision'], clear=True)
+        # "Desmarcar todas": every class of the list shown is unchosen.
+        self.session.save_choices(gen, [], saved['selection_revision'])
         self.assertFalse(self.session.has_saved_class_selection())
 
     def test_a_run_finishes_the_cleanup_the_last_one_could_not(self):

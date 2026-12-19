@@ -4,7 +4,7 @@ const context: AnimationContext = { activity:'idle',enabled:true,pageVisible:tru
 test('all named actions use known real sprite poses', () => {
   const allowed=['idle','blink','ears','tail-left','tail-right','curious','sleep','happy'];
   for (const frames of Object.values(POSES)) expect(frames.every(f => allowed.includes(f))).toBe(true);
-  expect(Object.keys(POSES)).toHaveLength(13);
+  expect(Object.keys(POSES)).toHaveLength(12);
 });
 test.each(['enabled','pageVisible'])('%s disabled stops scheduling', flag => {
   expect(nextFox(beginAction('tail','idle'),{ ...context,[flag]:false }).delay).toBeNull();
@@ -16,7 +16,6 @@ test('reduced motion stops all frame scheduling and restores the static pose', (
 test('reading means local parsing and cannot become synchronized/success', () => {
   const s=nextFox(INITIAL_FOX,{ ...context,activity:'reading' });
   expect(s.action).toBe('reading');expect(s.delay).toBe(400);
-  expect(nextFox(s,{ ...context,activity:'review' }).action).toBe('review');
   expect(nextFox(s,{ ...context,activity:'error' }).action).toBe('error');
 });
 test('sleep requires inactivity and wakes after interaction', () => {

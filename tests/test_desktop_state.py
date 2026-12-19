@@ -86,17 +86,16 @@ class DesktopStateTests(unittest.TestCase):
             state.set_fox({"version": 1, "show": True, "animate": True, "token": "DO_NOT_STORE"})
         self.assertEqual(state.snapshot(), before)
 
-    def test_bridge_activity_is_tied_to_actual_preview_and_resets_on_exception(self):
+    def test_the_tray_shows_a_collection_while_it_runs_and_whether_it_failed(self):
         with tempfile.TemporaryDirectory() as directory:
             api = DesktopApi(Path(directory) / "isolated", access=SyntheticAccess())
             states = []
             api._desktop_state._changed = lambda: states.append(api._desktop_state.snapshot()["activity"])
-            result = api.load_demo()
-            self.assertIn("snapshot", result)
+            # The collection itself reports its start and its end; nothing in the window can.
+            api._collector._on_started(); api._collector._on_finished(False)
             self.assertEqual(states, ["reading", "idle"])
             states.clear()
-            with patch("coletor.service.preview", side_effect=RuntimeError("DO_NOT_ECHO")):
-                with self.assertRaises(RuntimeError): api.load_demo()
+            api._collector._on_started(); api._collector._on_finished(True)
             self.assertEqual(states, ["reading", "error"])
             self.assertFalse((Path(directory) / "isolated").exists())
             self.assertFalse(api.get_desktop_status()["tray_available"])

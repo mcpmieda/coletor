@@ -15,8 +15,7 @@ contém apenas observações X/J e referências locais de ficha; a identificaç�
 resolvida centralmente no Ecossistema, sem studentUid escolhido pelo PC.
 Pontos, vazios e cobertura incompleta não viram presença ou percentual.
 
-A prévia de HTML e os exemplos sintéticos continuam sem envio. A janela Windows
-usa agenda do servidor com CAS, independentemente de rascunhos localStorage.
+A janela Windows usa a agenda do servidor com CAS.
 Coletar agora processa todas as turmas selecionadas, com uma lease por escola/ano,
 heartbeat, cancelamento, retries limitados e confirmação por recibo servidor.
 
@@ -40,9 +39,9 @@ relógio mesmo com a coleta desligada ou pausada; Encerrar coletor, no menu do
 
 No Windows, **Tarefas > Editar agenda** carrega e salva a revisão compartilhada da escola no servidor. Alteração concorrente pede recarregar e comparar, sem sobrescrever. Agendas com horários diferentes por dia ou turno abrem no editor das 14 regras: uma edição preserva as outras regras, inclusive os horários de turnos desativados e suas rechecagens. Abrir e salvar sem alterações não envia gravação. Agendas uniformes também oferecem intervalos e horários fixos com campos de hora, adicionar e remover; campos incompletos, duplicados ou próximos demais impedem salvar.
 
-O fuso IANA é editável, com prévia da hora da escola e confirmação quando a mudança altera o fuso persistido. O padrão de uma agenda nova é America/Bahia. Sugestões não confirmam dias letivos nem aula ministrada. No site, a agenda é somente leitura, com revisão, fuso e todos os horários por turno. A prévia de desenvolvimento mantém seu rascunho local, que não ativa o runtime.
+O fuso IANA é editável, com prévia da hora da escola e confirmação quando a mudança altera o fuso persistido. O padrão de uma agenda nova é America/Bahia. Sugestões não confirmam dias letivos nem aula ministrada. No site, a agenda é somente leitura, com revisão, fuso e todos os horários por turno.
 
-## Executar a prévia no desenvolvimento
+## Instalar e executar
 
 ### Instalador Windows 0.4 (candidato interno)
 
@@ -82,14 +81,13 @@ e [instruções simples do pacote](docs/PORTABLE_LEIA_ME.txt).
 Requer Python 3.12+ e Node 22+. Na raiz:
 
 ```sh
-python scripts/generate_fixture.py
 npm ci --prefix ui
 npm run build --prefix ui
-PYTHONPATH=app python -m coletor --preview-server
 ```
 
-Abra `http://127.0.0.1:8765`. O servidor só escuta o loopback. Para UI com hot
-reload, use `--preview-server --dev` e, em outro terminal, `npm run dev --prefix ui`.
+A interface só funciona dentro da janela do Coletor (a seção seguinte), que lhe
+entrega a ponte com o programa. Os testes de interface a abrem num navegador com
+uma ponte sintética (`scripts/check_ui.py`).
 
 ### Janela Windows a partir do código-fonte
 
@@ -120,9 +118,9 @@ PYTHONPATH=app python scripts/check_ui.py
 ```
 
 `CHROMIUM_PATH` permite indicar um navegador de teste já instalado. Screenshots
-sintéticos ficam em `/tmp/smecel-qa` por padrão (ou `QA_OUTPUT`). Nunca use relatórios
-reais para gerar artefatos de CI. A fixture HTML é gerada e não versionada; o
-conteúdo e casos são reprodutíveis a partir de `app/coletor/demo.py`.
+sintéticos ficam numa pasta temporária por padrão (ou `QA_OUTPUT`). Nunca use relatórios
+reais para gerar artefatos de CI. A fixture HTML dos testes do leitor é gerada e não
+versionada; o conteúdo e casos são reprodutíveis a partir de `app/coletor/demo.py`.
 
 ## Arquitetura e revisão
 

@@ -7,15 +7,13 @@ Native Python denial is verified separately by test_desktop_access.py.
 import json
 import os
 from pathlib import Path
-import threading
 from playwright.sync_api import expect, sync_playwright
-from coletor.server import PreviewServer
+from built_ui import serve
 
 SETTINGS_CALLS_JS = "window.__fixture.settingsCalls"
 REOPEN_BROWSER_BUTTON = 'Abrir navegador novamente'
 
-server = PreviewServer(0)
-threading.Thread(target=server.serve_forever, daemon=True).start()
+server, url = serve()
 out = Path(os.environ.get("QA_OUTPUT", "artifacts/institutional-ui"))
 out.mkdir(parents=True, exist_ok=True)
 errors = []
@@ -46,9 +44,8 @@ try:
             get_manual_class_selection_preferences:async()=>({version:1,classes:[]}),
             get_manual_session_status:async()=>({state:'closed'})}};
         """)
-        page.goto(f"http://127.0.0.1:{server.server_address[1]}/#coletor-desktop")
+        page.goto(url + "/#coletor-desktop")
         expect(page.get_by_role("heading", name="Entrar no Ecossistema")).to_be_visible()
-        expect(page.get_by_role("button", name="Usar dados de exemplo")).to_have_count(0)
         assert page.evaluate(SETTINGS_CALLS_JS) == 0
         assert page.locator('input[type=password]').count() == 0
         # The exact production loop: native "Sim" fails, then automatic
@@ -103,7 +100,7 @@ try:
         # Logout reloads the window: the late answer belongs to a page that no longer exists.
         page.evaluate("(window.__fixture.pending||[]).splice(0).forEach(resolve=>resolve({authenticated:true,authorized:true}))")
         page.evaluate("window.__fixture.pending.splice(0).forEach(resolve=>resolve({authenticated:true,authorized:true}))")
-        expect(page.get_by_role("button", name="Usar dados de exemplo")).to_have_count(0)
+        expect(page.get_by_role("heading", name="Entrar no Ecossistema")).to_be_visible()
         assert page.evaluate("window.__fixture.logoutCalls") == 1
         assert not errors, errors
         (out / "results.json").write_text(json.dumps({"passed": True, "synthetic_bridge_only": True,

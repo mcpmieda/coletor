@@ -172,7 +172,7 @@ class ManualSession:
                     self._state = "awaiting_user"
             raise SessionError("Não foi possível reconhecer a lista deste ano/contexto. Confira o Smecel e limpe a busca da lista. Suas escolhas salvas foram preservadas.") from None
 
-    def save_choices(self, generation, ids, revision, clear=False):
+    def save_choices(self, generation, ids, revision):
         from .class_selection import validate_ids
         ids = validate_ids(ids)
         with self._lock:
@@ -181,9 +181,8 @@ class ManualSession:
             if any(key not in available for key in ids):
                 raise SessionError("Escolha somente turmas da lista atual.")
             saved = self._selections.read(self._catalog["scope"])
-            # An absent/filtered row is not a revocation receipt. Preserve its
-            # choice unless the operator explicitly clears this context/year.
-            pending = set(saved["selection"]["selected_class_ids"]) - available if saved["selection"] and not clear else set()
+            # An absent/filtered row is not a revocation receipt: its choice is preserved.
+            pending = set(saved["selection"]["selected_class_ids"]) - available if saved["selection"] else set()
             self._selections.save(self._catalog["scope"], list(set(ids) | pending), revision)
             return self._catalog_reply()
 

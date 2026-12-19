@@ -1,6 +1,5 @@
 """Desktop bridge for narrowly scoped non-secret local settings."""
-from .local_settings import LocalSettings, ScheduleConflict, default_settings
-from .service import PreviewApi
+from .local_settings import LocalSettings, default_settings
 from .desktop_state import DesktopState
 from .manual_session import ManualSession, SessionError
 from .institutional_access import InstitutionalAccess, AccessDenied
@@ -85,7 +84,7 @@ def windows_reduced_motion():
     return not enabled.value
 
 
-class DesktopApi(PreviewApi):
+class DesktopApi:
     def __init__(self, settings_directory=None, access=None):
         self._settings = LocalSettings(settings_directory)
         self._paused_for_choice = False
@@ -500,12 +499,6 @@ class DesktopApi(PreviewApi):
             self._collector.source_ready()
         return result
 
-    def clear_manual_class_selection(self, generation, revision):
-        return self._manual(lambda: self._manual_session.save_choices(generation, [], revision, clear=True))
-
-    def capture_selected_class(self, generation, class_id, confirmed):
-        return self._reading(lambda: self._manual(lambda: self._manual_session.capture_selected(generation, class_id, confirmed)))
-
     def _manual(self, work):
         if self._collector._operation.locked(): return dict(MANUAL_BUSY)
         try:
@@ -545,22 +538,6 @@ class DesktopApi(PreviewApi):
 
     def get_manual_session_status(self):
         return self._manual_session.status()
-
-    def _reading(self, work):
-        self._desktop_state.begin_read()
-        failed = True
-        try:
-            result = work()
-            failed = "error" in result
-            return result
-        finally:
-            self._desktop_state.end_read(failed)
-
-    def load_demo(self):
-        return self._reading(super().load_demo)
-
-    def preview_html(self, html, class_id, year):
-        return self._reading(lambda: super(DesktopApi, self).preview_html(html, class_id, year))
 
     def check_for_update(self):
         """Ajustes > Verificar atualizações (owner request 17/11/2026)."""
@@ -607,13 +584,8 @@ class DesktopApi(PreviewApi):
     def _save(self, field, value):
         try:
             return {"settings": self._settings.update(field, value)}
-        except ScheduleConflict:
-            return {"error": "Os horários foram alterados em outra janela. Recarregue os horários salvos e compare antes de salvar novamente.", "code": "SCHEDULE_REVISION_CONFLICT"}
         except (OSError, ValueError, TypeError, RecursionError):
             return {"error": "Não foi possível salvar neste computador. Suas alterações continuam na tela."}
-
-    def save_schedule(self, schedule):
-        return self._save("schedule", schedule)
 
     def save_theme(self, theme):
         return self._save("theme", theme)
@@ -669,10 +641,9 @@ READS = frozenset({'get_collector_status', 'get_collector_history', 'get_local_s
 # Authentication is enforced by Python for every protected command, independently
 # of visibility or state in the webview. Login/status/logout and safe cleanup remain public.
 for _name in ("prepare_manual_login", "get_manual_class_selection_preferences", "discover_manual_classes",
-              "save_manual_class_selection", "clear_manual_class_selection", "capture_selected_class",
-              "open_manual_session", "get_manual_session_status", "load_demo", "preview_html",
+              "save_manual_class_selection", "open_manual_session", "get_manual_session_status",
               "get_desktop_status", "hide_window", "set_tray_context", "get_local_settings",
-              "save_schedule", "save_theme", "get_collector_history", "save_browser_preference", "save_classes_mode", "save_notifications",
+              "save_theme", "get_collector_history", "save_browser_preference", "save_classes_mode", "save_notifications",
               "check_for_update"):
     setattr(DesktopApi, _name, _protected(getattr(DesktopApi, _name), _name in READS))
 

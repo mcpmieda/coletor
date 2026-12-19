@@ -18,7 +18,7 @@ class PaletteTests(unittest.TestCase):
         block = re.search(r"\[data-theme='" + theme + r"'\] \{([^}]+)", CSS)[1]
         tokens = dict(re.findall(r'--([a-z-]+): (#[0-9a-f]{6});', block))
         self.assertEqual(tokens['accent'], accent)
-        for surface in ('background', 'surface', 'surface-secondary', 'app-sidebar'):
+        for surface in ('background', 'surface', 'surface-secondary'):
             self.assertGreaterEqual(contrast(tokens['foreground'], tokens[surface]), 4.5)
             self.assertGreaterEqual(contrast(tokens['muted'], tokens[surface]), 4.5)
             self.assertGreaterEqual(contrast(tokens['focus'], tokens[surface]), 3)
@@ -29,10 +29,6 @@ class PaletteTests(unittest.TestCase):
 
     def test_dark_palette(self):
         self.check_palette('dark', '#f28ba0')
-
-    def test_presence_keeps_semantic_green(self):
-        self.assertIn('.state-present { color: #217346; }', CSS)
-        self.assertIn('.dark .state-present { color: #7ed7a5; }', CSS)
 
     def test_errors_have_non_color_shape(self):
         self.assertIn('border-left: 3px solid currentColor', CSS)

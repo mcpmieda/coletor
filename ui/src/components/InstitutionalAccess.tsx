@@ -4,8 +4,7 @@ import { LogIn } from 'lucide-react';
 import { bridgeReady, nativeApi } from '../api';
 import { COLLECTOR_CODES } from '../collector';
 import { onWindowVisibility, windowVisible } from '../desktop';
-import { initializeLocalSettings } from '../localSettings';
-import { paintTheme, readTheme } from '../theme';
+import { paintTheme, savedTheme } from '../theme';
 import DesktopApp from '../desktop/DesktopApp';
 
 interface LocalRecovery {
@@ -124,10 +123,10 @@ export default function InstitutionalAccess() {
       setClockWrong(result.code === 'CLOCK_OUT_OF_SYNC');
       if (!granted(result)) { notGranted(result); return; }
       if (!previouslyAuthorized.current) {
-        await initializeLocalSettings();
+        const theme = await savedTheme();
         // Painted once, before the panel opens. A panel already open (from the local summary)
         // paints its own preference: a later check must never put an older theme back.
-        if (!optimistic.current) paintTheme(readTheme());
+        if (!optimistic.current) paintTheme(theme);
       }
       const confirmed = await (await bridge()).get_institutional_access_status();
       if (!isCurrent(current)) return;

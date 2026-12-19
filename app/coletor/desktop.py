@@ -117,7 +117,7 @@ def window_profile(directory):
 def _desktop_entry():
     """The compiled interface and pywebview, or the reason the window cannot open here."""
     if sys.platform != "win32":
-        raise SystemExit("A janela desktop requer Windows. Use --preview-server para testar a prévia neste sistema.")
+        raise SystemExit("A janela do Coletor requer Windows.")
     entry = ROOT / "ui/dist/index.html"
     if not entry.is_file():
         raise SystemExit("Interface não compilada. Execute npm ci e npm run build na pasta ui.")

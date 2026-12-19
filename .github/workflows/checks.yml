@@ -119,13 +119,11 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - name: Build the interface the preview server serves
+      - name: Build the interface the checks open
         working-directory: ui
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
-      - name: Generate synthetic fixture
-        run: python scripts/generate_fixture.py
       - name: Install browser test dependencies
         run: |
           python -m pip install --only-binary :all: --require-hashes -r requirements-test.txt
