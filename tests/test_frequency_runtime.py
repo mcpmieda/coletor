@@ -84,6 +84,9 @@ class Provider:
             self.shared_schedule = payload['schedule']
             result['settingsRevision'] = 1
         elif operation == 'release': result.update(fencingToken=payload['fencingToken'], expiresAt=None)
+        elif operation == 'incident-collect':
+            result.update(incidents=sum(len(student['incidents']) for student in payload['students']), changed=True,
+                          unresolvedStudents=sum(student['classId'] is None for student in payload['students']))
         self.results[payload['requestId']] = copy.deepcopy(result)
         if operation == 'collect' and self.fail_after_commit:
             self.fail_after_commit = False

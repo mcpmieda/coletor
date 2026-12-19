@@ -27,8 +27,9 @@ KINDS = {'activated', 'paused', 'resumed', 'collection-started', 'class-sent', '
          'failure', 'superseded', 'late-start', 'login-retry', 'login-catch-up', 'late-cancelled', 'queue-quarantined', 'queue-expired', 'queue-restored', 'collection-stopped', 'unknown-mark',
          # The school's weekly grid went to the Ecossistema (sent: how many classes changed).
          'schedule-sent',
-         # The school year's Smecel incidents went to the Ecossistema (sent: how many; unresolved:
-         # students not linked in the Centro; unchanged: the Ecossistema already had them all).
+         # The school year's Smecel incidents were read (sent: how many went to the Ecossistema, the
+         # new and the edited ones; unresolved: students not linked in the Centro; unchanged: none had
+         # changed since this computer's last send, so nothing went and sent is how many were read).
          'incidents-sent',
          # The computer that had the slot stopped mid-run: this one took the rest of it over.
          'standby-takeover',

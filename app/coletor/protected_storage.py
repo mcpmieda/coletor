@@ -36,7 +36,7 @@ USER_SCOPE = 'windows-user'  # Never a device binding: those are "<uuid>:<genera
 # What this computer last sent, one file per class diary and one for the school's weekly grid
 # (owner decision 22/10/2026). Only a comparison aid: lost or unreadable means "send in full".
 COPY_PREFIX = 'copy:'
-COPY_PURPOSE = re.compile(r'copy:(?:frequency-[1-9]\d{0,9}|schedule|student-report)', re.ASCII)
+COPY_PURPOSE = re.compile(r'copy:(?:frequency-[1-9]\d{0,9}|schedule|student-report|incidents)', re.ASCII)
 QUEUE_FILE = 'queue.dpapi'
 MAX_COPY_BYTES = 32 * 1024 * 1024
 # The only source a saved session may hold: no other cookie or origin can bring a second identity.

@@ -1,7 +1,8 @@
 """The hashes shared with the Ecossistema and the short message for an unchanged diary."""
 import unittest
 
-from coletor.local_copy import content_hash, is_current, schedule_hash, unchanged_payload
+from coletor.local_copy import (content_hash, incident_changes, incident_keys, is_current, schedule_hash,
+                                unchanged_payload)
 
 # The same reference values as tests/attendance/content-hash-v2.test.ts in the Ecossistema: if one
 # side changes alone, every collection goes in full (safe, but the saving is lost).
@@ -54,3 +55,56 @@ class LocalCopyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def incident_student(student='101', class_id=7, name='ÁGATA ÑANDU', **incidents):
+    return {'sourceStudentId': student, 'name': name, 'classId': class_id,
+            'sourceClassLabel': None if class_id is None else '6A 2026 - MATUTINO',
+            'incidents': [{'sourceIncidentId': number[1:], 'kind': 'ADVERTÊNCIA', 'date': '2026-02-23',
+                           'sourceClassLabel': '6A 2026 - MATUTINO', 'leave': None, 'description': text}
+                          for number, text in incidents.items()]}
+
+
+class IncidentCopyTests(unittest.TestCase):
+    """Owner decision 19/12/2026: only the incidents that entered or were corrected go."""
+
+    def setUp(self):
+        self.students = [incident_student(n9001='Primeira.', n9002='Segunda.'), incident_student('102', n9003='Terceira.')]
+        self.keys = incident_keys(self.students)
+        self.copy = {'year': 2026, 'fullOn': '2026-12-19', 'complete': True, 'items': dict(self.keys), 'unresolved': 0}
+
+    def changes(self, students=None, read_whole=True, **copy):
+        students = self.students if students is None else students
+        return incident_changes({**self.copy, **copy}, students, incident_keys(students), read_whole, 2026, '2026-12-19')
+
+    def test_one_key_per_incident_that_follows_its_content_and_its_student(self):
+        self.assertEqual(sorted(self.keys), ['9001', '9002', '9003'])
+        self.assertEqual(len(set(self.keys.values())), 3)
+        edited = incident_keys([incident_student(n9001='Primeira.', n9002='Segunda, corrigida.')])
+        self.assertEqual(edited['9001'], self.keys['9001'])
+        self.assertNotEqual(edited['9002'], self.keys['9002'])
+        # The Ecossistema links each incident through the student's name and class: a change sends it again.
+        for other in (incident_student(name='AGATA NANDU', n9001='Primeira.'), incident_student(class_id=None, n9001='Primeira.')):
+            self.assertNotEqual(incident_keys([other])['9001'], self.keys['9001'])
+
+    def test_nothing_goes_when_nothing_changed(self):
+        self.assertEqual(self.changes(), [])
+
+    def test_only_the_new_and_the_edited_incidents_of_each_student_go(self):
+        students = [incident_student(n9001='Primeira.', n9002='Segunda, corrigida.'), incident_student('102', n9003='Terceira.'),
+                    incident_student('103', n9004='Quarta.')]
+        self.assertEqual([(s['sourceStudentId'], [i['sourceIncidentId'] for i in s['incidents']]) for s in self.changes(students)],
+                         [('101', ['9002']), ('103', ['9004'])])
+
+    def test_the_whole_year_goes_without_a_copy_of_today_and_of_this_year(self):
+        for copy in ({'fullOn': '2026-12-18'}, {'year': 2025}, {'items': None}, {'unresolved': 1}, {'unresolved': None}):
+            self.assertIsNone(self.changes(**copy), copy)
+        self.assertIsNone(incident_changes(None, self.students, self.keys, True, 2026, '2026-12-19'))
+
+    def test_an_incident_gone_sends_the_whole_year_only_from_a_complete_reading(self):
+        fewer = self.students[:1]
+        self.assertIsNone(self.changes(fewer))
+        self.assertEqual(self.changes(fewer, read_whole=False), [])
+        # The last whole year was incomplete: a complete reading sends it again, an incomplete one compares.
+        self.assertIsNone(self.changes(complete=False))
+        self.assertEqual(self.changes(read_whole=False, complete=False), [])
