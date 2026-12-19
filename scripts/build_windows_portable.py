@@ -278,7 +278,6 @@ def build(output, source_commit):
     init = app / "__init__.py"
     init.write_text(re.sub(r'^__version__ = ".*"$', f'__version__ = "{PRODUCT_VERSION}"',
                            init.read_text(encoding="utf-8"), count=1, flags=re.M), encoding="utf-8")
-    shutil.copyfile(ROOT / "app/coletor/preview-limits.json", app / "preview-limits.json")
     shutil.copytree(ROOT / "app/assets", runtime / "app/assets")
     shutil.copytree(ROOT / "ui/dist", runtime / "ui/dist")
     launcher = build_launcher(runtime)

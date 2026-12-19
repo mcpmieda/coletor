@@ -1,5 +1,4 @@
 from synthetic_access import SyntheticAccess
-from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -9,15 +8,6 @@ from unittest.mock import patch
 
 from coletor.desktop_api import DesktopApi
 from coletor.local_settings import LocalSettings, default_settings, user_settings_directory
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def schedule():
-    presets = json.loads((ROOT / "ui/src/schedule-presets.json").read_text(encoding="utf-8"))
-    return {"schemaVersion": 1, "scope": "school", "storageMode": "local-preview", "localRevision": 1,
-            "sharedRevision": None, "timezone": "America/Bahia", "rules": presets["rules"]}
-
 
 class LocalSettingsTests(unittest.TestCase):
     def setUp(self):
@@ -32,13 +22,9 @@ class LocalSettingsTests(unittest.TestCase):
         self.assertFalse(self.directory.exists())
 
     def test_restart_preserves_only_allowed_settings(self):
-        expected = schedule()
-        expected["rules"][0]["times"][0] = "08:15"
-        self.store.update("schedule", expected)
         self.store.update("theme", "dark")
         self.store.update("fox", {"version": 1, "show": False, "animate": False})
         actual = LocalSettings(self.directory).read()["settings"]
-        self.assertEqual(actual["schedule"], expected)
         self.assertEqual(actual["theme"], "dark")
         self.assertEqual(actual["fox"], {"version": 1, "show": False, "animate": False})
         self.assertEqual(set(p.name for p in self.directory.iterdir()), {"settings.json", "settings.lock"})
@@ -47,24 +33,28 @@ class LocalSettingsTests(unittest.TestCase):
     def test_invalid_payload_never_replaces_previous_settings(self):
         self.store.update("theme", "dark")
         before = (self.directory / "settings.json").read_bytes()
-        values = []
-        for key in ("html", "students", "password", "token", "cookies", "studentUid"):
-            bad = schedule()
-            bad[key] = "DO_NOT_STORE"
-            values.append(bad)
-        bad = schedule(); bad["rules"][0]["weekday"] = True; values.append(bad)
-        bad = schedule(); bad["rules"][0]["times"] = ["24:00"]; values.append(bad)
-        bad = schedule(); bad["rules"][0]["times"] = ["08:05", "08:05"]; values.append(bad)
-        bad = schedule(); bad["rules"][1] = deepcopy(bad["rules"][0]); values.append(bad)
-        bad = schedule(); bad["rules"][0]["reconciliation"] = "07:00"; values.append(bad)
-        bad = schedule(); bad["timezone"] = "../secrets"; values.append(bad)
-        for value in values:
-            with self.subTest(value=list(value)):
-                with self.assertRaises(ValueError): self.store.update("schedule", value)
+        for field, value in [("html", "DO_NOT_STORE"), ("theme", "DO_NOT_STORE"), ("schedule", {"rules": "DO_NOT_STORE"}),
+                             ("fox", {"version":1, "show":True, "animate":True, "password":"DO_NOT_STORE"})]:
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError): self.store.update(field, value)
                 self.assertEqual((self.directory / "settings.json").read_bytes(), before)
-        for field, value in [("html", "DO_NOT_STORE"), ("theme", "DO_NOT_STORE"), ("fox", {"version":1, "show":True, "animate":True, "password":"DO_NOT_STORE"})]:
-            with self.assertRaises(ValueError): self.store.update(field, value)
         self.assertNotIn(b"DO_NOT_STORE", before)
+
+    def test_the_local_agenda_of_an_old_version_is_dropped_and_its_key_stays_for_those_versions(self):
+        # Before 0.4.420 the file could hold a local agenda nothing read; those versions also refuse
+        # a file without the "schedule" key (and then collect every class, whatever was chosen).
+        self.directory.mkdir()
+        path = self.directory / "settings.json"
+        old = {"schemaVersion": 1, "theme": "dark", "fox": {"version": 1, "show": True, "animate": True},
+               "browser": {"visible": True}, "classes": {"mode": "chosen"}, "notifications": {"show": False},
+               "schedule": {"schemaVersion": 1, "scope": "school", "storageMode": "local-preview", "localRevision": 3,
+                            "sharedRevision": None, "timezone": "America/Bahia", "rules": []}}
+        path.write_text(json.dumps(old), encoding="utf-8")
+        read = self.store.read()
+        self.assertEqual(read["notice"], "")
+        self.assertEqual(read["settings"], {**old, "schedule": None})
+        self.store.update("theme", "light")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {**old, "schedule": None, "theme": "light"})
 
     def test_bad_file_recovers_without_backing_up_arbitrary_content(self):
         self.directory.mkdir()
@@ -95,7 +85,6 @@ class LocalSettingsTests(unittest.TestCase):
         other.mkdir()
         sentinel = other / "settings.json"
         sentinel.write_text("UNRELATED_APP_SENTINEL", encoding="utf-8")
-        self.store.update("schedule", schedule())
         self.store.update("theme", "dark")
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "UNRELATED_APP_SENTINEL")
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["Atualizador de Planilhas", "ColetorFrequenciaSmecel"])
@@ -115,14 +104,12 @@ class LocalSettingsTests(unittest.TestCase):
         self.assertFalse(reopened.pause_report(False)['report']['paused'])
         self.assertFalse(DesktopApi(self.directory, access=SyntheticAccess())._collector.public_status()['report']['paused'])
 
-    def test_bridge_has_only_preview_and_specific_settings_methods(self):
+    def test_bridge_has_only_its_named_methods(self):
         api = DesktopApi(self.directory, access=SyntheticAccess())
         self.assertEqual([n for n in dir(api) if not n.startswith("_")],
-                         ["activate_collector", "capture_selected_class", "check_for_update", "clear_manual_class_selection", "close_manual_session", "collect_now", "collect_report_now", "discard_local_pending_collection", "discover_manual_classes", "forget_source_credential", "get_collector_history", "get_collector_status", "get_desktop_status", "get_institutional_access_status", "get_local_recovery_status", "get_local_settings", "get_manual_class_selection_preferences", "get_manual_session_status", "get_startup_snapshot", "hide_window", "load_demo", "logout_institutional_access", "open_institutional_login", "open_manual_session", "pause_collector", "pause_report", "prepare_manual_login", "preview_html", "save_browser_preference", "save_classes_mode", "save_manual_class_selection", "save_notifications", "save_report_schedule", "save_schedule", "save_shared_schedule", "save_source_credential", "save_theme", "set_tray_context"])
-        self.assertFalse(api.load_demo()["validation"]["allowed"])
-        api.preview_html("<html>synthetic-invalid</html>", "TESTE-A", 2026)
+                         ["activate_collector", "check_for_update", "close_manual_session", "collect_now", "collect_report_now", "discard_local_pending_collection", "discover_manual_classes", "forget_source_credential", "get_collector_history", "get_collector_status", "get_desktop_status", "get_institutional_access_status", "get_local_recovery_status", "get_local_settings", "get_manual_class_selection_preferences", "get_manual_session_status", "get_startup_snapshot", "hide_window", "logout_institutional_access", "open_institutional_login", "open_manual_session", "pause_collector", "pause_report", "prepare_manual_login", "save_browser_preference", "save_classes_mode", "save_manual_class_selection", "save_notifications", "save_report_schedule", "save_shared_schedule", "save_source_credential", "save_theme", "set_tray_context"])
+        self.assertEqual(api.get_local_settings()["settings"], default_settings())
         self.assertFalse(self.directory.exists())
-        self.assertIn("settings", api.save_schedule(schedule()))
         self.assertIn("error", api.save_theme("DO_NOT_STORE"))
 
     def test_bridge_errors_do_not_echo_paths_or_inputs(self):

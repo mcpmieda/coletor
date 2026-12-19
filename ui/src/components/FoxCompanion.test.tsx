@@ -9,11 +9,7 @@ test('fox is always shown, keyboard reachable, and has no on/off controls', () =
   expect(html).not.toContain('type="checkbox"');
   expect(html).toContain('alt="Raposa vermelha, mascote do coletor"');
 });
-test('captions never report a remote collection or synchronization', () => {
-  const reading = renderToStaticMarkup(<FoxCompanion activity="reading" />);
-  const review = renderToStaticMarkup(<FoxCompanion activity="review" />);
-  const error = renderToStaticMarkup(<FoxCompanion activity="error" />);
-  expect(reading).toContain('Lendo o diário');
-  expect(review).toContain('pontos para conferir');expect(error).toContain('arquivo precisa de atenção');
-  expect(reading+review+error).not.toMatch(/sincronizado|conectado|coleta concluída/i);
+test('the fox itself writes nothing: what it says is the speech bubble', () => {
+  for (const activity of ['idle', 'reading', 'error'] as const)
+    expect(renderToStaticMarkup(<FoxCompanion activity={activity} />)).not.toContain('<p>');
 });

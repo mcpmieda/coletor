@@ -99,13 +99,10 @@ class SmokeContractsTests(unittest.TestCase):
             self.assertEqual(smoke.run_worker(object()), 2)
             validate.assert_not_called()
 
-    def test_js_requires_real_button_bridge_and_three_students(self):
-        self.assertIn("realLoadDemo.apply", smoke.INSTALL_OBSERVER_JS)
-        self.assertIn("result?.validation?.allowed === false", smoke.INSTALL_OBSERVER_JS)
-        self.assertIn("apiFetches === 0", smoke.rendered_js(1))
-        self.assertIn("state?.calls === 2", smoke.rendered_js(2))
-        self.assertEqual(len(smoke.EXPECTED_NAMES), 3)
-        self.assertIn("window_closed", smoke.REQUIRED_CHECKS)
+    def test_the_window_must_refuse_a_protected_read_before_the_access_and_show_its_pages(self):
+        for check in ("native_denial_before_work", "four_pages_navigated", "bridge_status_verified", "window_closed"):
+            self.assertIn(check, smoke.REQUIRED_CHECKS)
+        self.assertEqual(smoke.PAGES, ["Tarefas", "Histórico", "Registros", "Ajustes"])
 
     def test_wait_js_stops_with_timeout(self):
         window = MagicMock()

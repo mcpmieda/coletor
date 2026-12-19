@@ -164,10 +164,11 @@ class SafeRemovalTests(unittest.TestCase):
         self.assertEqual([v['payload']['requestId'] for v in storage.queue()], ['PENDING'])
         self.assertEqual((storage.directory / 'queue.dpapi').read_bytes(), encrypted)
 
-    def test_cli_dispatch_does_not_start_desktop_or_preview(self):
+    def test_cli_dispatch_does_not_start_desktop(self):
         with patch('coletor.safe_removal.run', return_value=2) as action:
             self.assertEqual(main(['--safe-removal']), 2)
             action.assert_called_once_with()
+        # An option this program does not have (two of older versions) stops it before any removal.
         for extra in ('--preview-server', '--dev'):
             with self.subTest(extra=extra), patch('coletor.safe_removal.run') as action, patch('sys.stderr', io.StringIO()):
                 with self.assertRaises(SystemExit):

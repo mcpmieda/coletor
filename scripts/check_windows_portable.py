@@ -8,7 +8,7 @@ Run on a Windows desktop-capable CI runner with WebView2 already present::
 
 The orchestrator launches programa/python.exe, from an unrelated directory, then
 calls the bundled desktop.run_desktop(callback). The callback uses pywebview's
-public evaluate_js/destroy/native APIs and clicks the real demo button. An OS job
+public evaluate_js/destroy/native APIs and walks the four pages of the panel. An OS job
 contains the worker and WebView2 descendants, including if GUI calls deadlock.
 No runtime installation, login, source diary, database or collection is involved.
 Evidence contains only fixed labels, synthetic counts, versions and booleans.
@@ -53,9 +53,8 @@ def synthetic_institutional_access(authorized=True, shared_fixture=None):
         def frequency_request(self, payload):
             # Server-shaped operational settings fixture, never local app
             # preferences promoted into a shared revision or production request.
-            preset = json.loads((Path(__file__).resolve().parents[1] / 'ui/src/schedule-presets.json').read_text(encoding='utf-8'))
-            state = {'revision': 0, 'paused': False, 'schedule': {'timezone': 'America/Bahia', 'rules': [
-                {'weekday': r['weekday'] % 7, 'shift': r['shift'], 'enabled': r['selected'], 'times': r['times'], 'recheck': r['reconciliation'] or None} for r in preset['rules']]}}
+            agenda = json.loads((Path(__file__).resolve().parents[1] / 'fixtures/agenda-weekdays.json').read_text(encoding='utf-8'))
+            state = {'revision': 0, 'paused': False, 'schedule': agenda}
             if shared_fixture is not None and Path(shared_fixture).is_file():
                 state = json.loads(Path(shared_fixture).read_text(encoding='utf-8'))
             if payload['operation'] == 'status':
@@ -97,14 +96,10 @@ def synthetic_institutional_access(authorized=True, shared_fixture=None):
     access._synthetic_enable = lambda: setattr(provider, "active", True)
     return access
 WEBVIEW2_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
-EXPECTED_NAMES = [f"Aluno sintético {number:03}" for number in range(1, 4)]
-LABELS = ["Coleta da frequência", "Prévia da turma",
-          "Alunos no diário", "Este exemplo usa alunos fictícios.",
-          "Nenhum dado foi enviado", "• não confirma presença", "Envio desativado"]
 REQUIRED_CHECKS = ["bundled_interpreter", "bundled_application", "bundled_pywebview",
                    "institutional_entry_visible", "native_denial_before_work", "fixture_authorized_only_python",
                    "native_window_visible", "native_window_centered", "edgechromium_control", "loopback_ui",
-                   "dom_and_bridge_ready", "no_demo_in_native_window", "four_pages_navigated",
+                   "dom_and_bridge_ready", "four_pages_navigated",
                    "bridge_status_verified", "window_closed"]
 PAGES = ["Tarefas", "Histórico", "Registros", "Ajustes"]
 
@@ -254,54 +249,6 @@ def wait_js(window, script: str, timeout: float = 35) -> object:
     fail("javascript_condition_timeout")
 
 
-def click_button(window, label: str) -> None:
-    script = """(() => {
-      const button = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === %s);
-      if (!button || button.disabled) return false;
-      button.click(); return true;
-    })()""" % json.dumps(label)
-    if not window.evaluate_js(script):
-        fail("expected_button_unavailable")
-
-
-INSTALL_OBSERVER_JS = """(() => {
-  const api = window.pywebview?.api;
-  if (!api || typeof api.load_demo !== 'function' || window.__portableSmoke) return false;
-  const state = window.__portableSmoke = {calls: 0, completed: 0, valid: false, apiFetches: 0};
-  const realLoadDemo = api.load_demo;
-  api.load_demo = function(...args) {
-    state.calls += 1;
-    return realLoadDemo.apply(this, args).then(result => {
-      state.completed += 1;
-      const names = (result?.snapshot?.students || []).map(student => student.display_name).sort();
-      state.valid = result?.mode === 'demo' && result?.validation?.allowed === false &&
-        JSON.stringify(names) === JSON.stringify(%s);
-      return result;
-    });
-  };
-  const realFetch = window.fetch;
-  window.fetch = function(input, ...args) {
-    const target = typeof input === 'string' ? input : input?.url || '';
-    if (target.includes('/api/')) state.apiFetches += 1;
-    return realFetch.call(this, input, ...args);
-  };
-  return true;
-})()""" % json.dumps(EXPECTED_NAMES)
-
-
-def rendered_js(expected_calls: int) -> str:
-    return """(() => {
-      const state = window.__portableSmoke;
-      const summary = [...document.querySelectorAll('.summary-grid > div')];
-      const values = Object.fromEntries(summary.map(node => [node.querySelector('span')?.textContent.trim(), node.querySelector('strong')?.textContent.trim()]));
-      const text = document.body.innerText;
-      return state?.calls === %d && state.completed === %d && state.valid && state.apiFetches === 0 &&
-        values['Alunos no diário'] === '3' && values['Dados enviados'] === '0' &&
-        document.querySelectorAll('tbody tr').length === 24 &&
-        %s.every(label => text.includes(label));
-    })()""" % (expected_calls, expected_calls, json.dumps(LABELS))
-
-
 def native_info(window) -> tuple[dict, int]:
     """Inspect the public native control on its own WinForms UI thread."""
     from System import Action
@@ -405,10 +352,6 @@ def exercise_window(window, evidence: dict, screenshot: Path) -> None:
         checks["loopback_ui"] = location.scheme == "http" and location.hostname in ("127.0.0.1", "localhost", "::1")
         if not checks["loopback_ui"]:
             fail("trusted_local_ui_required")
-        # The demo diary is a browser-preview feature; the native window opens the panel.
-        checks["no_demo_in_native_window"] = not window.evaluate_js("[...document.querySelectorAll('button')].some(n=>n.textContent.trim()==='Usar dados de exemplo')")
-        if not checks["no_demo_in_native_window"]:
-            fail("demo_visible_in_native_window")
         evidence["stage"] = "navigate_pages"
         _navigate_pages(window)
         checks["four_pages_navigated"] = True
@@ -449,10 +392,10 @@ def _check_institutional_entry(window, evidence: dict, access, output_dir: Path)
     try:
         wait_js(window, "!!window.pywebview?.api?.get_institutional_access_status && [...document.querySelectorAll('h1')].some(n=>n.textContent==='Entrar no Ecossistema')")
         evidence["checks"]["institutional_entry_visible"] = True
-        window.evaluate_js("window.__deniedNativeDemo=null;window.pywebview.api.load_demo().then(r=>window.__deniedNativeDemo=r);true")
-        wait_js(window, "!!window.__deniedNativeDemo")
-        denied = window.evaluate_js("window.__deniedNativeDemo")
-        if denied.get("code") != "ACCESS_REQUIRED" or "snapshot" in denied:
+        window.evaluate_js("window.__deniedNativeRead=null;window.pywebview.api.get_local_settings().then(r=>window.__deniedNativeRead=r);true")
+        wait_js(window, "!!window.__deniedNativeRead")
+        denied = window.evaluate_js("window.__deniedNativeRead")
+        if denied.get("code") != "ACCESS_REQUIRED" or "settings" in denied:
             fail("native_command_not_denied")
         evidence["checks"]["native_denial_before_work"] = True
         access._synthetic_enable()
