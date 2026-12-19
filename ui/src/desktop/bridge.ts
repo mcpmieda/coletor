@@ -20,7 +20,7 @@ interface StartupSnapshot {
 type Failure = { error: string; code?: string };
 export type Status = CollectorStatus & { classesMode?: 'all' | 'chosen' };
 
-interface Native {
+export interface Native {
   get_startup_snapshot(): Promise<StartupSnapshot>;
   get_collector_status(): Promise<Status | Failure>;
   get_collector_history(after?: number): Promise<{ entries: HistoryEntry[] } | Failure>;

@@ -39,8 +39,12 @@ const heroStylesComplete: Plugin = { name: 'coletor-hero-styles', apply: 'build'
     const missing = missingHeroStyles(code, imported, sheets);
     if (missing.length) this.error(`ui/src/index.css must import the HeroUI styles of: ${missing.join(', ')}`);
   } };
+// The dev server opens the window's preview: the interface on a synthetic bridge (ui/preview, see
+// AGENTS.md). The page itself works only inside the Coletor, and the build takes it as it is.
+const previewInDev: Plugin = { name: 'coletor-preview', apply: 'serve',
+  transformIndexHtml: html => html.replace('/src/main.tsx', '/preview/main.ts') };
 export default defineConfig({
-  plugins: [ownLanguageOnly, react(), tailwindcss(), contentSecurityPolicy, heroStylesComplete],
+  plugins: [ownLanguageOnly, react(), tailwindcss(), contentSecurityPolicy, heroStylesComplete, previewInDev],
   base: './',
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
 });
