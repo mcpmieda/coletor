@@ -90,7 +90,7 @@ class ClassFlowTests(unittest.TestCase):
         with self.assertRaises(SessionError):self.session.capture_selected(gen,'11',True)
         chosen=self.session.save_choices(gen,['11'],listed['selection_revision'])
         self.assertEqual(chosen['selected_class_ids'],['11'])
-        self.assertFalse(self.session.capture_selected(gen,'11',True)['preview']['validation']['allowed'])
+        self.assertEqual(self.session.capture_selected(gen,'11',True)['preview']['capture']['observed_students'],3)
     def test_relogin_and_partial_list_revalidate_without_erasing_absent_choice(self):
         gen=self.enter();listed=self.session.discover(gen,True)
         self.session.save_choices(gen,['11','12'],listed['selection_revision'])

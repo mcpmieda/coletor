@@ -5,7 +5,7 @@ studentUid, MAT, or a stable identifier, and must not be reused across snapshots
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, is_dataclass
+from dataclasses import dataclass, is_dataclass
 from typing import Literal
 
 AttendanceState = Literal["present", "absent", "excused_absent", "non_school_day", "outside_enrollment", "planned_unknown",
@@ -69,7 +69,6 @@ class SnapshotSummary:
 @dataclass(frozen=True)
 class AnnualSnapshot:
     schema_version: str
-    snapshot_id: str
     class_id: str
     year: int
     source_format: str
@@ -79,27 +78,3 @@ class AnnualSnapshot:
     records: list[AttendanceRecord]
     issues: list[Issue]
     summary: SnapshotSummary
-
-
-@dataclass(frozen=True)
-class MappingValidation:
-    """Trusted API validation receipt, supplied by an authenticated adapter.
-
-    This is a boundary object, NOT a local verification mechanism. Never create
-    a successful instance from GUI JSON, a user tickbox, or name matching.
-    The future API adapter must obtain and verify the receipt server-side.
-    No adapter exists in this offline scaffold.
-    """
-
-    snapshot_id: str
-    class_id: str
-    year: int
-    source_to_student_uid: dict[str, str]
-    validated_by_api: bool = False
-    api_validation_id: str | None = None
-
-
-@dataclass(frozen=True)
-class ValidationResult:
-    allowed: bool
-    issues: list[Issue] = field(default_factory=list)

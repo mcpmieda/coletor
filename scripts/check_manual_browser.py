@@ -12,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKS = ["external_edge", "no_privileged_bridge", "exact_scope", "password_form_rejected",
-          "credentials_removed", "outside_origin_blocked", "popup_closed", "manual_preview_blocked",
+          "credentials_removed", "outside_origin_blocked", "popup_closed", "read_claims_no_identity",
           "ephemeral_context_closed", "owned_processes_stopped", "get_redirect_destination_uncontacted",
           "post307_destination_uncontacted", "post308_destination_uncontacted", "authorized_redirect_preserved", "http2_disabled", "proxy_self_test", "webrtc_disabled", 'dpapi_source_session_restored',
           'diary_read_without_opening']
@@ -38,7 +38,10 @@ async def wait_for_popup_shutdown(context, timeout=5.0):  # NOSONAR
 async def exercise_browser(output):
     from coletor.demo import build_fixture
     from coletor.manual_session import captured_preview, source_url
-    from coletor.manual_worker import CAPTURE_JS, DIARY_JS, configure_context, configure_page, browser_options
+    from coletor.manual_worker import CLEAN_JS, DIARY_JS, configure_context, configure_page, browser_options
+    # QA only: the cleaning the collection applies to the diary's text, here on the open page, where
+    # scripts ran and a field can be typed into. The program itself never reads an open page.
+    CAPTURE_JS = "() => (" + CLEAN_JS + ")(document, location.href)"
     from coletor.origin_proxy import OriginProxy, verify_proxy
     from playwright.async_api import async_playwright
     spec = importlib.util.spec_from_file_location('qa_https', Path(__file__).with_name('qa_https.py'))
@@ -91,7 +94,8 @@ async def exercise_browser(output):
                 checks['diary_read_without_opening'] = (read == payload and bool(payload['html'])
                                                         and moved.get('html') == '' and moved.get('url') != url)
                 result = captured_preview(payload, "13331", 2026)
-                checks["manual_preview_blocked"] = not result["validation"]["allowed"] and not result["capture"]["identity_verified"]
+                checks["read_claims_no_identity"] = (not result["capture"]["identity_verified"]
+                                                     and not result["capture"]["roster_complete_verified"])
                 await page.evaluate("document.querySelector('.container-fluid').insertAdjacentHTML('beforeend','<input type=password value=QA_PASSWORD_SECRET>')")
                 login = await page.evaluate(CAPTURE_JS)
                 checks["password_form_rejected"] = login["password_form"] and login["html"] == '' and 'QA_PASSWORD_SECRET' not in json.dumps(login)

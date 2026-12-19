@@ -6,7 +6,6 @@ import re
 import unittest
 from coletor.demo import build_fixture
 from coletor.parser import parse_annual_html
-from coletor.validation import validate_for_transmission
 
 ABSENT = '<strong><span class="ls-color-danger">X</span></strong>'
 NON_SCHOOL = '<span class="ls-ico-calendar"></span>'
@@ -68,9 +67,6 @@ class DailyPositionTests(unittest.TestCase):
         self.assertEqual(self.snapshot.summary.states.get('present', 0), 0)
         self.assertEqual(self.snapshot.summary.states['absent'], 4)
         self.assertEqual(self.snapshot.summary.states['planned_unknown'], 12)
-        result = validate_for_transmission(self.snapshot)
-        self.assertFalse(result.allowed)
-        self.assertIn('ATTENDANCE_UNRESOLVED', {i.code for i in result.issues})
         # Normalized records describe cells, not classes taught or a denominator.
         self.assertEqual(set(asdict(self.snapshot.summary)), {'students','records','states','blocking_issues'})
         self.assertNotIn('lessons_taught', json.dumps(asdict(self.snapshot)))

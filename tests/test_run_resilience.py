@@ -97,7 +97,7 @@ class CountingTransport:
         return OnlineResponse(200, OFFICIAL_ORIGIN + path, compact(body))
 
 def preview(i):
-    return {'mode': 'manual', 'snapshot': {'source_format': 'smecel-annual-v1', 'snapshot_id': 'a' * 64, 'year': 2026, 'class_id': str(13000 + i),
+    return {'mode': 'manual', 'snapshot': {'source_format': 'smecel-annual-v1', 'year': 2026, 'class_id': str(13000 + i),
             'students': [{'source_student_ref': 'row:1', 'display_name': 'ALUNO SINTETICO', 'original_class': f'TURMA SINTETICA {i}'}],
             'records': [{'source_student_ref': 'row:1', 'date': '2026-02-23', 'lesson': 6, 'state': 'absent'},
                         {'source_student_ref': 'row:1', 'date': '2026-02-25', 'lesson': 1, 'state': 'planned_unknown'}]},

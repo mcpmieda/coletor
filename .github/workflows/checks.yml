@@ -68,10 +68,10 @@ jobs:
           python -m pip install --only-binary :all: ruff==0.14.0 bandit==1.9.4 pip-audit==2.9.0 coverage==7.10.7
       - name: Generate synthetic fixture
         run: python scripts/generate_fixture.py
-      - name: Parser, validation and local security checks
+      - name: Parser and local security checks
         run: |
           PYTHONPATH=app coverage run --source=app/coletor -m unittest discover -s tests -v
-          coverage report --include="*/parser.py,*/validation.py,*/local_settings.py,*/class_catalog.py,*/class_selection.py,*/manual_session.py" --fail-under=80
+          coverage report --include="*/parser.py,*/local_settings.py,*/class_catalog.py,*/class_selection.py,*/manual_session.py" --fail-under=80
   ui-checks:
     name: Interface audit, lint, tests and build
     runs-on: ubuntu-latest

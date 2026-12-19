@@ -4,7 +4,7 @@ import { nativeApi } from '../api';
 
 interface ManualStatus {
   generation: number; state: string; cleanup_pending?: boolean;
-  scope: { class_id?: string; year: number; url: string } | null;
+  scope: { year: number; url: string } | null;
   identity_verified: false; transmission_enabled: false; notice: string;
 }
 interface SchoolClass { class_id: string; year: number; name: string; stage: string; matrix: string; shift: string }

@@ -25,18 +25,12 @@ A fixture inclui os estados acima, `?` desconhecido e marcação em 31/02 rejeit
 ```python
 from dataclasses import asdict
 from coletor.parser import parse_annual_html
-from coletor.validation import validate_for_transmission
 
 snapshot = parse_annual_html(html, class_id="TESTE-A", year=2026)
 json_ready = asdict(snapshot)
-validation = validate_for_transmission(snapshot)  # Bloqueado sem vínculo validado pela API.
 ```
 
-O snapshot contém `students`, `records`, `issues` e `summary`. `snapshot_id` é um SHA-256 determinístico do conteúdo normalizado; não contém timestamp. `source_student_ref` é uma referência à posição da ficha **nesta coleta**, não é durável, MAT ou studentUid. Nomes existem somente para visualização e nunca resolvem identidade. Dados de nascimento, responsáveis e matrícula são ignorados.
-
-`MappingValidation` é um objeto de fronteira para um futuro adaptador autenticado. Não é verificação criptográfica e não pode ser aceito de JSON local ou de uma caixa de seleção da interface. O adaptador deverá verificar comprovante da API vinculado ao snapshot, turma, ano e todas as fichas. Não existe integração de rede neste módulo.
-
-`build_safe_payload()` é uma função pura e não envia dados. Exige validação completa, falha com códigos sem nomes e retorna apenas upserts de estados explícitos suportados. Falta justificada tem um bloqueio adicional enquanto não há contrato de tradução da API. Não há exclusões, substituição de turma, faltas a partir de vazios ou deltas destrutivos. Uma captura parcial nunca autoriza remover registros existentes. O recibo falso utilizado por testes unitários não integra a aplicação.
+O snapshot contém `students`, `records`, `issues` e `summary`. `source_student_ref` é uma referência à posição da ficha **nesta coleta**, não é durável, MAT ou studentUid. Nomes existem somente para visualização e nunca resolvem identidade. Dados de nascimento, responsáveis e matrícula são ignorados.
 
 ## Verificação
 
@@ -49,5 +43,4 @@ A implementação usa apenas a biblioteca padrão do Python. A validação foi f
 ## Materialização
 
 O HTML não é versionado. `python scripts/generate_fixture.py` o gera localmente
-a partir de `app/coletor/demo.py`. A demonstração do aplicativo usa o mesmo
-gerador em memória, sem gravar o HTML.
+a partir de `app/coletor/demo.py`.

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 import importlib.util
 import json
@@ -17,9 +17,8 @@ fixture_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture_module)
 build_fixture = fixture_module.build_fixture
 
-from coletor.models import MappingValidation, plain
+from coletor.models import plain
 from coletor.parser import _TreeReader, _feed_serialized, _read_tree, parse_annual_html
-from coletor.validation import build_safe_payload, canonical_snapshot_id, validate_for_transmission
 
 
 def shape(node):
@@ -116,15 +115,9 @@ class AnnualParserTests(unittest.TestCase):
         return {issue.code for issue in snapshot.issues}
 
     def test_plain_is_asdict(self):
-        for value in (self.clean, self.edge, validate_for_transmission(self.edge)):
+        for value in (self.clean, self.edge):
             self.assertEqual(plain(value), asdict(value))
-            self.assertEqual(list(plain(value)), list(asdict(value)))  # Same key order: same snapshot id.
-
-    def mapping(self, snapshot=None):
-        snapshot = snapshot or self.clean
-        return MappingValidation(snapshot.snapshot_id, snapshot.class_id, snapshot.year,
-                                 {s.source_student_ref: f"api-test-uid-{i}" for i, s in enumerate(snapshot.students)},
-                                 validated_by_api=True, api_validation_id="fake-receipt-unit-test-only")
+            self.assertEqual(list(plain(value)), list(asdict(value)))
 
     def test_fixture_is_explicitly_synthetic_and_matches_generator(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -152,9 +145,6 @@ class AnnualParserTests(unittest.TestCase):
         records = [r for r in self.edge.records if r.source_symbol == "•"]
         self.assertEqual(len(records), 1)
         self.assertTrue(all(r.state == "planned_unknown" for r in records))
-        result = validate_for_transmission(self.edge, self.mapping(self.edge))
-        self.assertFalse(result.allowed)
-        self.assertIn("ATTENDANCE_UNRESOLVED", {i.code for i in result.issues})
 
     def test_unknown_code_is_preserved_but_blocks(self):
         unknown = [r for r in self.edge.records if r.source_symbol == "?"]
@@ -165,7 +155,7 @@ class AnnualParserTests(unittest.TestCase):
     def test_marked_invalid_date_is_not_a_record(self):
         self.assertIn("INVALID_DATE_MARKED", self.codes(self.edge))
         self.assertFalse(any(r.date.endswith("02-31") for r in self.edge.records))
-        self.assertFalse(validate_for_transmission(self.edge, self.mapping(self.edge)).allowed)
+        self.assertFalse(self.edge.source_document_complete)
 
     def test_blank_is_neither_present_nor_absent(self):
         blanks = [r for r in self.clean.records if r.source_symbol == ""]
@@ -182,8 +172,7 @@ class AnnualParserTests(unittest.TestCase):
     def test_determinism_and_json_serialization(self):
         second = parse_annual_html(self.clean_html, "TESTE-A", 2026)
         self.assertEqual(asdict(self.clean), asdict(second))
-        self.assertEqual(json.loads(json.dumps(asdict(self.clean)))["snapshot_id"], self.clean.snapshot_id)
-        self.assertEqual(self.clean.snapshot_id, canonical_snapshot_id(self.clean))
+        self.assertEqual(json.loads(json.dumps(asdict(self.clean))), asdict(self.clean))
 
     def test_login_and_empty_document_are_blocked(self):
         login = parse_annual_html('<html><body><form><input type="password"></form></body></html>', "TESTE-A", 2026)
@@ -222,49 +211,11 @@ class AnnualParserTests(unittest.TestCase):
         duplicate_cell = parse_annual_html(self.clean_html.replace(cell, cell + cell, 1), "TESTE-A", 2026)
         self.assertIn("GRID_COVERAGE_INVALID", self.codes(duplicate_cell))
 
-    def test_absent_api_receipt_blocks_and_names_are_not_in_errors(self):
-        result = validate_for_transmission(self.clean)
-        self.assertFalse(result.allowed)
-        self.assertIn("API_MAPPING_REQUIRED", {i.code for i in result.issues})
-        with self.assertRaises(ValueError) as caught:
-            build_safe_payload(self.clean, None)
-        self.assertNotIn("Aluno", str(caught.exception))
-        self.assertTrue(all("Aluno" not in i.message for i in self.edge.issues + result.issues))
+    def test_names_are_not_in_issue_messages(self):
+        self.assertTrue(self.edge.issues)
+        self.assertTrue(all("Aluno" not in i.message for i in self.edge.issues))
 
-    def test_mapping_is_bound_to_exact_snapshot_scope_and_roster(self):
-        for mapping, expected in (
-            (replace(self.mapping(), snapshot_id="another"), "API_MAPPING_SCOPE_MISMATCH"),
-            (replace(self.mapping(), class_id="another"), "API_MAPPING_SCOPE_MISMATCH"),
-            (replace(self.mapping(), year=2025), "API_MAPPING_SCOPE_MISMATCH"),
-            (replace(self.mapping(), source_to_student_uid={}), "API_MAPPING_INCOMPLETE"),
-            (replace(self.mapping(), source_to_student_uid={s.source_student_ref: "same" for s in self.clean.students}), "API_MAPPING_DUPLICATE_UID"),
-            (replace(self.mapping(), validated_by_api=False), "API_MAPPING_REQUIRED"),
-        ):
-            with self.subTest(expected=expected):
-                self.assertIn(expected, {i.code for i in validate_for_transmission(self.clean, mapping).issues})
-
-    def test_edited_snapshot_and_duplicate_record_are_rejected(self):
-        changed = replace(self.clean, records=self.clean.records[1:])
-        self.assertIn("SNAPSHOT_CHANGED", {i.code for i in validate_for_transmission(changed, self.mapping()).issues})
-        duplicate = replace(self.clean, records=self.clean.records + self.clean.records[:1])
-        self.assertIn("DUPLICATE_RECORD", {i.code for i in validate_for_transmission(duplicate, self.mapping()).issues})
-
-    def test_synthetic_payload_is_forbidden_even_with_complete_mapping(self):
-        mapping = self.mapping()
-        with self.assertRaisesRegex(ValueError, "SYNTHETIC_TRANSMISSION_FORBIDDEN"):
-            build_safe_payload(self.clean, mapping)
-
-    def test_forged_source_label_and_receipt_cannot_authorize_prototype(self):
-        forged = replace(self.clean, source_format="smecel-annual-v1")
-        forged = replace(forged, snapshot_id=canonical_snapshot_id(forged))
-        result = validate_for_transmission(forged, self.mapping(forged))
-        self.assertFalse(result.allowed)
-        self.assertIn("SOURCE_PROVENANCE_REQUIRED", {i.code for i in result.issues})
-        mapping = self.mapping(forged)
-        with self.assertRaisesRegex(ValueError, "TRANSMISSION_DISABLED"):
-            build_safe_payload(forged, mapping)
-
-    def test_real_shape_is_previewed_but_provenance_remains_blocked(self):
+    def test_real_shape_is_read_and_its_class_and_roster_stay_unverified(self):
         raw = re.sub(r' data-(?:report|class-id|year|student-count|student-row|report-end)="[^"]*"', '', self.clean_html)
         snapshot = parse_annual_html(raw, "13331", 2026)
         self.assertEqual(snapshot.source_format, "smecel-annual-v1")
@@ -272,7 +223,6 @@ class AnnualParserTests(unittest.TestCase):
         self.assertIn("CLASS_ID_UNVERIFIED", self.codes(snapshot))
         self.assertIn("ROSTER_COMPLETENESS_UNVERIFIED", self.codes(snapshot))
         self.assertFalse(snapshot.source_document_complete)
-        self.assertFalse(validate_for_transmission(snapshot, self.mapping(snapshot)).allowed)
 
     def test_icon_states_are_preserved_without_inventing_presence(self):
         records = {r.lesson: r for r in self.edge.records if r.source_student_ref == "row:1" and r.date == "2026-02-02"}

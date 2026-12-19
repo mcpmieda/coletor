@@ -101,8 +101,8 @@ def reading_page_asset(request):
         return False
     return parts.scheme == "https" and parts.hostname == "www.smecel.com.br" and parts.path in READ_PATHS
 
-# Clone only the documented report container; never serialize login inputs. `document` is the open
-# page or one the browser parsed from the diary's own text (DIARY_JS); `url` is where it came from.
+# Clone only the documented report container; never serialize login inputs. `document` is the one
+# the browser parsed from the diary's own text (DIARY_JS); `url` is where it came from.
 CLEAN_JS = """(document, url) => {
   const password_form = !!document.querySelector('input[type="password"]');
   const containers = document.querySelectorAll('div.container-fluid');
@@ -127,7 +127,6 @@ CLEAN_JS = """(document, url) => {
   if (new TextEncoder().encode(html).length > HTML_LIMIT) return {error: 'report_too_large'};
   return {url, password_form, html};
 }""".replace("NODE_LIMIT", str(MAX_NODES)).replace("HTML_LIMIT", str(MAX_HTML_BYTES))
-CAPTURE_JS = "() => (" + CLEAN_JS + ")(document, location.href)"
 # How long the Smecel may take to serve a page: a navigation's limit and a diary request's.
 PAGE_TIMEOUT_MS = 30000
 # How long the class list may take to show its rows once its page is loaded.
@@ -149,7 +148,7 @@ OPEN_ANSWER_SECONDS = START_SECONDS + PAGE_TIMEOUT_MS // 1000 + ANSWER_MARGIN_SE
 LOGIN_ANSWER_SECONDS = (2 * PAGE_TIMEOUT_MS + 3 * ACTION_TIMEOUT_MS) // 1000 + ANSWER_MARGIN_SECONDS
 # A class's diary of the list's session, read without opening it: the same request (same origin,
 # same session), its text parsed by the browser into a document that runs no script, loads nothing
-# and is never laid out, then cleaned exactly as the open page is. Opening the page made the
+# and is never laid out, then cleaned (CLEAN_JS). Opening the page made the
 # browser build and render 90 thousand nodes and run the page's scripts for every class (3.4 s
 # against 1.8 s on 17/11/2026, with the same captured HTML to the byte). `url` is where the answer
 # came from: the login page when the Smecel session ended.
@@ -354,9 +353,6 @@ class BrowserWorker:
         return self._rpc({"command": "capture", "class_id": class_id, "year": year, "context_key": context_key},
                          timeout=DIARY_ANSWER_SECONDS)
 
-    def capture(self):
-        return self._rpc({"command": "capture"})
-
     def schedule(self):
         # The school's weekly grid (owner decision 22/10/2026): one page, every class.
         # Loading the page, bringing every class into view and waiting for its table takes longer
@@ -458,9 +454,8 @@ class _SourcePage:
     """The isolated Edge page of one worker session: the page it loaded itself, the class lists
     it validated, and the answer to each command of the private pipe."""
 
-    def __init__(self, page, context, params, listing_mode):
+    def __init__(self, page, context):
         self.page, self.context = page, context
-        self.params, self.listing_mode = params, listing_mode
         # Navigation ownership. Only a page this worker loaded itself,
         # with no navigation since (user click, script redirect, login,
         # history change), may be reused; anything else forgets both
@@ -521,8 +516,6 @@ class _SourcePage:
     async def read_page(self, target, matches, read, unavailable):
         """Another page of the class list's session (the operational one), read as
         structured fields, never as HTML. `unavailable`: the page redirected (login)."""
-        if not self.listing_mode:
-            raise ValueError("outside_list")
         await self.load(target)
         page = self.page
         before = page.url
@@ -602,10 +595,7 @@ class _SourcePage:
         print(json.dumps(payload), flush=True)
 
     async def _capture(self, command):
-        if self.listing_mode:
-            payload = await self._listed_diary(command)
-        else:
-            payload = await self._open_diary()
+        payload = await self._listed_diary(command)
         if len(payload.get("html", "").encode("utf-8")) > MAX_HTML_BYTES:
             payload = {"error": "report_too_large"}
         _reply(payload)
@@ -632,19 +622,6 @@ class _SourcePage:
             # The answer came from another address: the Smecel session ended.
             self.forget()
             return {"url": "", "password_form": False, "html": ""}
-        return payload
-
-    async def _open_diary(self):
-        """The diary this session was opened on (no class list), as the window shows it."""
-        from .manual_session import matches_source
-        page = self.page
-        class_id, year = self.params.get("ct"), self.params.get("ano")
-        before = page.url
-        if not matches_source(before, class_id, year):
-            return {"url": "", "password_form": False, "html": ""}
-        payload = await page.evaluate(CAPTURE_JS)
-        if page.url != before or payload.get("url") != before:
-            return {"error": "page_changed"}
         return payload
 
 
@@ -691,14 +668,12 @@ async def _serve(source):
 
 
 async def browser_session(initial):
-    from .manual_session import matches_source
     from .class_catalog import matches_list
     from urllib.parse import parse_qsl, urlsplit
     from playwright.async_api import async_playwright
     url = initial.get("url", "")
-    params = dict(parse_qsl(urlsplit(url).query))
-    listing_mode = matches_list(url, params.get("ano"))
-    if initial.get("command") != "open" or not (listing_mode or matches_source(url, params.get("ct"), params.get("ano"))):
+    # The only page a session opens on: the class list of one school year.
+    if initial.get("command") != "open" or not matches_list(url, dict(parse_qsl(urlsplit(url).query)).get("ano")):
         raise ValueError("invalid_scope")
     with OriginProxy() as proxy:
         async with async_playwright() as playwright:
@@ -711,7 +686,7 @@ async def browser_session(initial):
                 configure_page(page)
                 await verify_proxy(page, proxy)
                 await configure_context(context)
-                source = _SourcePage(page, context, params, listing_mode)
+                source = _SourcePage(page, context)
                 try:
                     await source.load(url)
                 except Exception:

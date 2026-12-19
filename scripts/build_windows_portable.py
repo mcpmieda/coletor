@@ -343,7 +343,7 @@ def validate_tray_evidence(report):
 
 def validate_manual_evidence(report, browser=False):
     required = ({"external_edge", "no_privileged_bridge", "exact_scope", "password_form_rejected",
-                 "credentials_removed", "outside_origin_blocked", "popup_closed", "manual_preview_blocked",
+                 "credentials_removed", "outside_origin_blocked", "popup_closed", "read_claims_no_identity",
                  "ephemeral_context_closed", "owned_processes_stopped", "get_redirect_destination_uncontacted",
                  "post307_destination_uncontacted", "post308_destination_uncontacted", "authorized_redirect_preserved", "http2_disabled", "proxy_self_test", "webrtc_disabled", 'dpapi_source_session_restored',
                  'diary_read_without_opening'} if browser else
