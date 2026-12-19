@@ -78,7 +78,7 @@ export default function SettingsPage({ state, tray }: Readonly<{ state: ColetorS
     run(work, (r: { settings: Preferences }) => { prefSaved.current = true; setPrefs(r.settings); void refresh(); }, message);
 
   return (
-    <div className="grid grid-cols-2 gap-4">
+    <div className="grid grid-cols-1 gap-4 @[50rem]:grid-cols-2">
       <Card>
         <Card.Header>
           <Card.Title>Acesso ao Smecel</Card.Title>

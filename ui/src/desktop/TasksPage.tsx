@@ -102,7 +102,7 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
       )}
       {code && !collecting && !QUIET_CODES.has(code) && <CodeAlert code={code} onOpenSettings={onOpenSettings} />}
 
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 gap-3 @[50rem]:grid-cols-4">
         <Stat label="Turmas coletadas" value={classes} icon={<School size={20} />} />
         {nowStat(status, running)}
         <Stat label="Próxima coleta" value={yearOver ? 'Ano encerrado' : fmtCountdown(next, nowMs)} icon={<CalendarClock size={20} />} />
@@ -209,7 +209,7 @@ function FrequencyCard({ status, running, reportRunning, collecting, busy, crede
               {status?.settings?.paused && <Chip size="sm" variant="soft" color="warning">Pausada na escola</Chip>}
               {status?.state === 'reserve' && status.active && <Chip size="sm" variant="soft" color="default">Reserva</Chip>}
             </div>
-            <div className="truncate text-xs text-muted">Smecel → Ecossistema · {status?.classesMode === 'chosen' ? `${classes} turma(s) escolhida(s)` : 'todas as turmas da escola'}</div>
+            <div className="text-xs text-muted">Smecel → Ecossistema · {status?.classesMode === 'chosen' ? `${classes} turma(s) escolhida(s)` : 'todas as turmas da escola'}</div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {action}
@@ -270,7 +270,7 @@ function ReportCard({ status, running, reportRunning, busy, credential, reportSc
               {server?.outcome === 'review' && <Chip size="sm" variant="soft" color="warning">Confira na Conciliação</Chip>}
               {server?.outcome === 'awaiting_relation' && <Chip size="sm" variant="soft" color="warning">Aguardando a Relação</Chip>}
             </div>
-            <div className="truncate text-xs text-muted">Smecel → Conciliação do Ecossistema · datas de matrícula e de transferência</div>
+            <div className="text-xs text-muted">Smecel → Conciliação do Ecossistema · datas de matrícula e de transferência</div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {!status?.active || running || reportRunning ? null : (

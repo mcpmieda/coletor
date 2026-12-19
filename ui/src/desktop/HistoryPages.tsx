@@ -49,7 +49,7 @@ export const HistoryPage = memo(function HistoryPage({ history, inProgress }: Re
                   <Table.Cell className="whitespace-nowrap">{fmtDate(r.started)}</Table.Cell>
                   <Table.Cell className="whitespace-nowrap text-muted">{fmtDuration(r.started, r.finished)}</Table.Cell>
                   <Table.Cell><StatusChip status={r.status} /></Table.Cell>
-                  <Table.Cell className="max-w-[460px] truncate text-muted">{runSummary(r)}</Table.Cell>
+                  <Table.Cell className="whitespace-normal text-muted">{runSummary(r)}</Table.Cell>
                 </Table.Row>
               ))}
             </Table.Body>
@@ -73,7 +73,7 @@ export const HistoryPage = memo(function HistoryPage({ history, inProgress }: Re
                     <Table.Cell className="whitespace-nowrap">{fmtDate(r.started)}</Table.Cell>
                     <Table.Cell className="whitespace-nowrap text-muted">{fmtDuration(r.started, r.finished)}</Table.Cell>
                     <Table.Cell><StatusChip status={r.status} /></Table.Cell>
-                    <Table.Cell className="max-w-[460px] truncate text-muted">{r.detail}</Table.Cell>
+                    <Table.Cell className="whitespace-normal text-muted">{r.detail}</Table.Cell>
                   </Table.Row>
                 ))}
               </Table.Body>

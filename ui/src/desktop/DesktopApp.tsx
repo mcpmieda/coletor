@@ -107,7 +107,8 @@ export default function DesktopApp() {
           {/* A refusal is told by the fox: the window stayed open and nothing else would say why. */}
           {tray.available && <Button size="sm" variant="secondary" onPress={() => { void tray.hide().then(problem => { if (problem) notify.danger(problem); }); }}><Minimize2 size={14} /> Ocultar na bandeja</Button>}
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-8 pb-8">
+        {/* The pages lay themselves out by this width, not the window's: the sidebar takes its share. */}
+        <div className="@container min-h-0 flex-1 overflow-y-auto px-8 pb-8">
           {page === 'tasks' && <TasksPage state={state} errors24h={errors24h} onOpenSettings={() => setPage('settings')} />}
           {page === 'history' && <HistoryPage history={state.history} inProgress={state.inProgress} />}
           {page === 'logs' && <LogsPage history={state.history} error={state.error} onRetry={state.refresh} />}
