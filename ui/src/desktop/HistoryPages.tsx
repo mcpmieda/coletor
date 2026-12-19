@@ -2,7 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Button, Modal, Table, ToggleButton, ToggleButtonGroup } from '@heroui/react';
 import { AlertTriangle, Info, RefreshCw, XCircle } from 'lucide-react';
 import { HISTORY_LIMIT, type HistoryEntry } from '../collector';
-import { fmtDate, fmtDuration, groupReportRuns, groupRuns, logEvents, runSummary, type Level, type Run } from './runs';
+import { classesDone, fmtDate, fmtDuration, groupReportRuns, groupRuns, logEvents, runSummary, type Level, type Run } from './runs';
 import { StatusChip } from './ui';
 import type { ColetorState } from './useColetor';
 
@@ -112,7 +112,7 @@ export const HistoryPage = memo(function HistoryPage({ history, inProgress }: Re
                 </div>
               ))}
               {open?.problem && <p className="px-2 pt-2 text-sm text-danger">{open.problem}</p>}
-              {!open?.classes.length && !open?.problem && <p className="py-6 text-center text-muted">Nenhuma turma enviada nesta coleta.</p>}
+              {!!open && !classesDone(open) && !open.problem && <p className="py-6 text-center text-muted">Nenhuma turma enviada nesta coleta.</p>}
             </Modal.Body>
             <Modal.Footer><Button variant="tertiary" onPress={() => setOpenId(null)}>Fechar</Button></Modal.Footer>
           </Modal.Dialog>

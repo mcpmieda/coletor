@@ -8,7 +8,6 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from .device_provider import FrequencyError
-from .history import MAX_ENTRIES
 from .institutional_access import AccessDenied
 from .limits import ACADEMIC_YEAR
 from .local_copy import (content_hash, is_current, unchanged_payload)
@@ -255,6 +254,7 @@ class FrequencyRun:
             confirmed = []
         if type(confirmed) is not list: raise FrequencyError('unavailable')
         receipts = {c.get('classId'): c for c in confirmed if type(c) is dict}
+        classes = students = conflicts = reading = 0
         for source, central, _, read_ms in same:
             receipt = receipts.get(central['classId'])
             if receipt is None:
@@ -268,8 +268,11 @@ class FrequencyRun:
             with self._lock:
                 self._last_receipt = {'receivedAt': receipt['receivedAt'], 'resolvedRecords': receipt['resolvedRecords'],
                                       'unresolvedRecords': 0, 'conflicts': receipt['conflicts']}
-            self._history.record('class-sent', label=source['name'], sent=receipt['resolvedRecords'], unresolved=0,
-                                 conflicts=receipt['conflicts'], read_ms=read_ms, unchanged=True)
+            classes, students = classes + 1, students + receipt['resolvedRecords']
+            conflicts, reading = conflicts + receipt['conflicts'], reading + read_ms
+        # One fact for them all: a line a class at every run filled the history in under three days.
+        if classes:
+            self._history.record('classes-unchanged', sent=classes, students=students, conflicts=conflicts, read_ms=reading)
 
     def _read_failed(self, error, epoch, reads, source, central, read_started):
         """A diary that could not be read: read again at the end of the run when the Smecel was slow,
@@ -386,7 +389,7 @@ class FrequencyRun:
         symbols = sorted({r.get('source_symbol') or 'icon:unrecognized'
                           for r in preview['snapshot']['records'] if r['state'] == 'unknown'})
         if not symbols: return
-        seen = {e.get('code') for e in self._history.recent(MAX_ENTRIES) if e['kind'] == 'unknown-mark'}
+        seen = self._history.unknown_marks()
         for symbol in symbols:
             if symbol not in seen: self._history.record('unknown-mark', code=symbol, label=class_label)
 

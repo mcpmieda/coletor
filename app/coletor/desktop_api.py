@@ -5,7 +5,7 @@ from .manual_session import ManualSession, SessionError
 from .institutional_access import InstitutionalAccess, AccessDenied
 from .device_provider import DeviceProvider
 from .frequency_runtime import FrequencyRuntime
-from .history import MAX_ENTRIES
+from .history import RECENT_ENTRIES
 from .limits import ACADEMIC_YEAR
 from .protected_storage import StorageError
 from .resume_store import ResumeStore, report_pause_store
@@ -315,13 +315,10 @@ class DesktopApi:
         return result
 
     def get_collector_history(self, after=None):
-        # Everything the log keeps (MAX_ENTRIES events, 30 days at most), so the 24 h
-        # indicators and Registros never miss an older failure. Polls pass the
-        # newest 'at' they have and receive only what came after it.
-        entries = self._collector.recent_history(MAX_ENTRIES)
-        if type(after) in {int, float}:
-            entries = [e for e in entries if e['at'] > after]
-        return {'entries': entries}
+        # The newest RECENT_ENTRIES events (30 days at most), so the 24 h indicators and Registros
+        # never miss an older failure. Polls pass the newest 'at' they have and receive only what
+        # came after it.
+        return {'entries': self._collector.recent_history(RECENT_ENTRIES, after if type(after) in {int, float} else None)}
 
     def save_shared_schedule(self, revision, schedule):
         return self._operational(lambda: self._collector.save_settings(revision, schedule))

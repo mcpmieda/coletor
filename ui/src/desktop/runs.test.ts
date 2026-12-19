@@ -212,3 +212,21 @@ test('a log line keeps its key when newer facts arrive, and dates never break th
   expect(fmtDate(1_700_000_000)).toMatch(/^\d{2}\/\d{2}\/\d{4},? \d{2}:\d{2}$/);
   expect(fmtDate(NaN)).toBe('—');
 });
+
+test('counts the classes that were the same from their one fact (19/12/2026)', () => {
+  const entries: HistoryEntry[] = [
+    { at: 100, kind: 'collection-started', sent: 15 },
+    { at: 110, kind: 'class-sent', label: '7A', sent: 34, unresolved: 0, conflicts: 0 },
+    { at: 150, kind: 'classes-unchanged', sent: 14, students: 359, conflicts: 0, readMs: 42_000 },
+    { at: 160, kind: 'incidents-sent', sent: 434, unchanged: true },
+    { at: 161, kind: 'collection-finished', sent: 15 },
+  ];
+  const [run] = groupRuns(entries, false);
+  expect(run.status).toBe('ok');
+  expect(runSummary(run)).toBe('15 de 15 turma(s) · 393 aluno(s)');
+  expect(run.steps[0]).toMatchObject({ label: 'Turmas sem alteração', detail: '14 turma(s) · 359 aluno(s)', review: false });
+  expect(logEvents(entries).find(e => e.message.startsWith('Turmas sem'))?.message).toBe('Turmas sem alteração · 14 turma(s) · 359 aluno(s)');
+  // A run stopped before its last classes is still partial: the same ones count, the missing do not.
+  const [cut] = groupRuns([...entries.slice(0, 2), { at: 150, kind: 'classes-unchanged', sent: 10, students: 250 }, entries[4]], false);
+  expect(cut.status).toBe('partial');
+});

@@ -74,12 +74,13 @@ class UnchangedDeliveryTests(unittest.TestCase):
 
     def test_the_history_tells_a_short_message_from_a_whole_diary(self):
         # Newest first.
-        sent = lambda: [e for e in self.runtime.recent_history(50) if e['kind'] == 'class-sent']
+        sent = lambda: [e for e in self.runtime.recent_history(50) if e['kind'] in ('class-sent', 'classes-unchanged')]
         self.run_once()
         self.assertNotIn('unchanged', sent()[0])
         self.provider.now += 3600
         self.run_once()
-        self.assertIs(sent()[0]['unchanged'], True)
+        # The run's unchanged classes are one fact: how many, their students and the reading time.
+        self.assertEqual((sent()[0]['kind'], sent()[0]['sent'], sent()[0]['students']), ('classes-unchanged', 1, 1))
         # The server could not confirm it, so the whole diary went: not "sem alteração".
         self.provider.now += 3600
         self.provider.forget = True

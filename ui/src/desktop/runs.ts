@@ -7,7 +7,11 @@ interface StepResult { label: string; detail: string; review: boolean; failed?: 
 export interface Run {
   id: string; started: number; finished: number | null; status: 'ok' | 'review' | 'partial' | 'stopped' | 'error' | 'running';
   total: number; classes: ClassResult[]; steps: StepResult[]; resolved: number; unresolved: number; conflicts: number; problem: string | null;
+  /** Classes whose diary was the same as last sent: one fact for them all, none listed by name. */
+  same: number;
 }
+/** The classes a run went through: the ones listed and the ones that were the same. */
+export const classesDone = (run: Run) => run.classes.length + run.same;
 
 const INTERRUPTED = 'Interrompida antes de terminar.';
 /** The Coletor's label of a failure it only notes, and the step it belongs to: the frequency
@@ -30,7 +34,7 @@ export function groupRuns(entries: readonly HistoryEntry[], running = true): Run
 function takeFact(runs: Run[], current: Run | null, e: HistoryEntry): Run | null {
   if (e.kind === 'collection-started') {
     if (current) runs.push(closeRun(current, e.at, 'error', INTERRUPTED));
-    return { id: String(e.at), started: e.at, finished: null, status: 'running', total: e.sent ?? 0, classes: [], steps: [], resolved: 0, unresolved: 0, conflicts: 0, problem: null };
+    return { id: String(e.at), started: e.at, finished: null, status: 'running', total: e.sent ?? 0, classes: [], steps: [], resolved: 0, unresolved: 0, conflicts: 0, problem: null, same: 0 };
   }
   if (isStepFailure(e)) {
     current?.steps.push({ label: STEP_OF_FAILURE[e.label!], detail: failureCause(e) ?? problemText(e.code), review: true, failed: true });
@@ -50,6 +54,11 @@ function addPart(run: Run, e: HistoryEntry): boolean {
     run.classes.push(item); run.resolved += item.sent; run.unresolved += item.unresolved; run.conflicts += item.conflicts;
     return true;
   }
+  if (e.kind === 'classes-unchanged') {
+    run.same += e.sent ?? 0; run.resolved += e.students ?? 0; run.conflicts += e.conflicts ?? 0;
+    run.steps.push(stepResult(e));
+    return true;
+  }
   if (e.kind === 'schedule-sent' || e.kind === 'incidents-sent') {
     run.steps.push(stepResult(e));
     return true;
@@ -60,7 +69,7 @@ function addPart(run: Run, e: HistoryEntry): boolean {
 /** The status and problem a closing fact ends the run going on with; null for any other fact. */
 function runEnd(run: Run, e: HistoryEntry): [Run['status'], string | null] | null {
   if (e.kind === 'collection-finished') return e.code ? ['review', problemText(e.code)] : ['ok', null];
-  if (e.kind === 'failure') return [run.classes.length ? 'partial' : 'error', problemText(e.code)];
+  if (e.kind === 'failure') return [classesDone(run) ? 'partial' : 'error', problemText(e.code)];
   // Paused (here or by the school) or taken over by another PC: not a failure.
   if (e.kind === 'collection-stopped') return ['stopped', problemText(e.code)];
   return null;
@@ -74,11 +83,17 @@ function closeRun(run: Run, finished: number | null, status: Run['status'], prob
 
 // A class or a step that did not go is partial; sent but with students to reconcile is not the same as clean.
 function closedStatus(run: Run, status: Run['status']): Run['status'] {
-  if ((status === 'ok' || status === 'review') && (run.classes.length < run.total || run.steps.some(s => s.failed))) return 'partial';
+  if ((status === 'ok' || status === 'review') && (classesDone(run) < run.total || run.steps.some(s => s.failed))) return 'partial';
   return status === 'ok' && (run.unresolved || run.conflicts) ? 'review' : status;
 }
 
+function sameText(e: HistoryEntry): string {
+  return [`${e.sent ?? 0} turma(s)`, `${e.students ?? 0} aluno(s)`, e.conflicts ? `${e.conflicts} conflito(s)` : ''].filter(Boolean).join(' · ');
+}
+
 function stepResult(e: HistoryEntry): StepResult {
+  if (e.kind === 'classes-unchanged')
+    return { label: 'Turmas sem alteração', detail: sameText(e), review: !!e.conflicts, readMs: e.readMs };
   if (e.kind === 'schedule-sent')
     return { label: 'Horário', detail: e.sent ? `${e.sent} turma(s) com mudança` : 'sem alteração', review: false };
   return { label: 'Ocorrências', detail: incidentsText(e), review: !!e.unresolved || e.code === 'INCIDENTS_PARTIAL' || !!e.noticeTotal,
@@ -107,8 +122,8 @@ function problemText(code?: string): string {
 }
 
 export function runSummary(run: Run): string {
-  if (run.status === 'running') return `Coletando · ${run.classes.length} de ${run.total} turma(s)`;
-  const parts = [`${run.classes.length} de ${run.total} turma(s)`, `${run.resolved} aluno(s)`];
+  if (run.status === 'running') return `Coletando · ${classesDone(run)} de ${run.total} turma(s)`;
+  const parts = [`${classesDone(run)} de ${run.total} turma(s)`, `${run.resolved} aluno(s)`];
   if (run.unresolved) parts.push(`${run.unresolved} não reconhecido(s)`);
   if (run.conflicts) parts.push(`${run.conflicts} conflito(s)`);
   return parts.join(' · ') + (run.problem && run.status !== 'ok' ? ` · ${run.problem}` : '');
@@ -237,6 +252,7 @@ function logEvent(e: HistoryEntry): LogEvent {
   const id = `${e.at}:${e.kind}`;
   switch (e.kind) {
     case 'class-sent': return classSentEvent(id, e);
+    case 'classes-unchanged': return { id, at: e.at, level: e.conflicts ? 'warn' : 'info', message: `Turmas sem alteração · ${sameText(e)}` };
     case 'schedule-sent':
       return { id, at: e.at, level: 'info', message: e.sent ? `Grade de horários enviada · ${e.sent} turma(s) com mudança` : 'Grade de horários conferida · sem alteração' };
     case 'incidents-sent': return incidentsEvent(id, e);

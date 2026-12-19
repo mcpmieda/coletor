@@ -39,9 +39,11 @@ const reportSchedule: ReportSchedule = { timezone: ZONE, enabled: true, every: 3
 /** One finished run, newest fact first, as the program's history keeps it. */
 function pastRun(started: number, changed: number[]): HistoryEntry[] {
   const facts: HistoryEntry[] = [{ at: started, kind: 'collection-started', sent: CLASSES.length }];
-  CLASSES.forEach((item, index) => facts.push({ at: started + 4 + index * 4, kind: 'class-sent', label: item.name, sent: item.students, unresolved: 0, conflicts: 0,
-    readMs: 2800 + index * 90, ...(changed.includes(index) ? { sendMs: 1400 } : { unchanged: true }) }));
+  const same = CLASSES.filter((_item, index) => !changed.includes(index));
+  CLASSES.forEach((item, index) => { if (changed.includes(index)) facts.push({ at: started + 4 + index * 4, kind: 'class-sent', label: item.name, sent: item.students,
+    unresolved: 0, conflicts: 0, readMs: 2800 + index * 90, sendMs: 1400 }); });
   const end = started + 6 + CLASSES.length * 4;
+  facts.push({ at: end - 1, kind: 'classes-unchanged', sent: same.length, students: same.reduce((sum, item) => sum + item.students, 0), conflicts: 0, readMs: same.length * 3000 });
   facts.push({ at: end, kind: 'schedule-sent', sent: 0 }, { at: end + 9, kind: 'incidents-sent', sent: 42, unchanged: true, readMs: 8600 },
     { at: end + 10, kind: 'collection-finished', sent: CLASSES.length });
   return facts.reverse();
@@ -97,10 +99,13 @@ export function install(scene: Scene): void {
         fact({ kind: 'collection-started', sent: CLASSES.length });
       } else if (index < CLASSES.length) {
         const item = CLASSES[index];
-        fact({ kind: 'class-sent', label: item.name, sent: item.students, unresolved: 0, conflicts: 0, readMs: 3100, ...(index === 6 ? { sendMs: 1300 } : { unchanged: true }) });
+        // One class changed; the others are the same and end the run as one fact, as the program records them.
+        if (index === 6) fact({ kind: 'class-sent', label: item.name, sent: item.students, unresolved: 0, conflicts: 0, readMs: 3100, sendMs: 1300 });
         status.lastReceipt = { receivedAt: iso(now()), resolvedRecords: item.students, unresolvedRecords: 0, conflicts: 0 };
         status.progress = { completed: index + 1, total: CLASSES.length + 1, classLabel: CLASSES[index + 1]?.name ?? 'Ocorrências' };
       } else {
+        const same = CLASSES.filter((_item, position) => position !== 6);
+        fact({ kind: 'classes-unchanged', sent: same.length, students: same.reduce((sum, item) => sum + item.students, 0), conflicts: 0, readMs: same.length * 3100 });
         fact({ kind: 'incidents-sent', sent: 42, unchanged: true, readMs: 8200 });
         fact({ kind: 'collection-finished', sent: CLASSES.length });
         Object.assign(status, { state: 'ready', progress: { completed: 0, total: 0, classLabel: null } });

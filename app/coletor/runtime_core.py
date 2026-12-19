@@ -572,8 +572,8 @@ class RuntimeCore:
         with self._lock: lease = self._lease
         if lease is None or lease['deadline'] - self._clock() <= LEASE_SECONDS / 2: self._take_lease(epoch)
 
-    def recent_history(self, limit=50):
-        return self._history.recent(limit)
+    def recent_history(self, limit=50, after=None):
+        return self._history.recent(limit, after)
 
     def _patiently(self, work, epoch):
         """A status or concession request asked again after a network or Ecossistema blip

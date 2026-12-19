@@ -34,6 +34,8 @@ export interface CollectorStatus {
 }
 export interface HistoryEntry {
   at: number; kind: string; code?: string; label?: string; sent?: number; unresolved?: number; conflicts?: number;
+  /** classes-unchanged: the students of the run's classes whose diary was the same (sent: how many classes). */
+  students?: number;
   /** class-sent: the diary was the same as last sent, so no diary went.
    *  incidents-sent: no incident was new or edited, so none went (sent: how many were read). */
   unchanged?: boolean;
