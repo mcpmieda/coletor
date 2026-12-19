@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from coletor.device_provider import FrequencyError
-from coletor.frequency_runtime import LEASE_SECONDS, FrequencyRuntime
+from coletor.frequency_runtime import FrequencyRuntime
+from coletor.runtime_core import LEASE_SECONDS
 from coletor.protected_storage import ProtectedStorage
 
 from test_frequency_runtime import DEVICE, Access, Provider, Source, SyntheticCrypto, preview

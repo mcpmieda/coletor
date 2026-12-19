@@ -10,6 +10,25 @@ O Coletor já funciona e está em uso na escola. Trate-o como sistema em operaç
 - Roda em poucos computadores da escola. Um lidera a coleta e os outros ficam de reserva. Cerca de 15 turmas, a cada 15 minutos em dia letivo.
 - Atualiza-se sozinho pelas Releases do GitHub. **O que entra na `main` chega aos computadores da escola em minutos.**
 
+## Onde fica cada coisa
+
+O motor da coleta é um objeto só (`FrequencyRuntime`, em `app/coletor/frequency_runtime.py`) montado de partes, cada uma num arquivo:
+
+| Arquivo | O que faz |
+|---|---|
+| `runtime_core.py` | O que toda coleta usa: respostas do Ecossistema, concessão deste computador, estado mostrado na janela, pausas, encerramento |
+| `run_scheduler.py` | Quando cada coleta começa: horários da agenda, horários que esperaram, o reserva assumindo |
+| `run_frequency.py` | A coleta da frequência: lê cada diário, compara no computador e envia o que mudou |
+| `run_steps.py` | O que a coleta da frequência lê além dos diários: grade de horários e ocorrências |
+| `run_report.py` | A coleta do relatório de alunos |
+| `agenda.py` | Regras das agendas: formato, horários, fim do ano letivo (funções puras) |
+| `diary.py` | O diário no formato que o servidor recebe: chaves dos alunos, dias de aula, faltas (funções puras) |
+| `local_copy.py` | A comparação no computador: o que mudou desde o último envio |
+| `manual_session.py`, `manual_worker.py`, `edge.py` | O Edge isolado que lê o Smecel |
+| `class_*.py`, `student_report.py`, `parser.py` | A leitura de cada página do Smecel |
+
+Uma área nova de coleta ganha o seu arquivo; não entra num arquivo que faz outra coisa.
+
 ## Leia antes de mexer
 
 1. Este arquivo.

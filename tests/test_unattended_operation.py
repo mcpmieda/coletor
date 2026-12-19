@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from coletor.class_catalog import CONTEXT_KEY, LIST_PATH
 from coletor.desktop_api import DesktopApi
-from coletor.frequency_runtime import class_key, collection_payload
+from coletor.diary import class_key, collection_payload
 from coletor.history import CollectorHistory, RETENTION_SECONDS
 from coletor.manual_session import SOURCE_ORIGIN, ManualSession, SessionError
 from coletor.protected_storage import ProtectedStorage, StorageError, windows_question
