@@ -93,8 +93,9 @@ class IncidentsTests(unittest.TestCase):
 
     def test_the_list_of_another_year_is_waited_for_and_an_unknown_one_refused(self):
         for shown, refusal in (('2025', OtherYear), (None, ValueError), ('todos', ValueError)):
+            value = {**observation(), 'year_selected': shown}
             with self.subTest(shown), self.assertRaises(refusal) as refused:
-                incidents_from_observation({**observation(), 'year_selected': shown}, YEAR)
+                incidents_from_observation(value, YEAR)
             self.assertIs(isinstance(refused.exception, OtherYear), refusal is OtherYear)
 
     def test_a_list_with_no_student_is_never_a_complete_reading(self):

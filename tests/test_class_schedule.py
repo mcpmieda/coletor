@@ -50,7 +50,8 @@ class ClassScheduleTests(unittest.TestCase):
 
     def test_the_grid_of_another_year_is_waited_for(self):
         # Its address says no year: the page does.
-        with self.assertRaises(OtherYear): schedule_from_observation(page(), 2027)
+        value = page()
+        with self.assertRaises(OtherYear): schedule_from_observation(value, 2027)
 
     def test_only_the_grid_page_itself_is_recognized(self):
         self.assertTrue(matches_grade(grade_url()))

@@ -242,10 +242,8 @@ def _year_labels(enrolments, year):
                    if type(e) is dict and e.get("year") == str(year) and isinstance(e.get("label"), str) and e["label"]})
 
 
-def incidents_from_observation(value, year):
-    """{'complete': bool, 'students': [{'sourceStudentId', 'name', 'classLabels', 'incidents'}],
-    'notices': [{'name', 'classLabel', 'incident', 'reason', 'sent'}]} (sent: the incident went).
-    'none': the list names no student, which is never taken for a complete reading of the year."""
+def _recognized_list(value, year):
+    """The rows and the students' pages of the list, once it is known to be the school's and the year's."""
     if (type(value) is not dict or "error" in value or not matches_list(value.get("url"), year)
             or value.get("password_form") or value.get("context_organization") is not True
             or value.get("context_school") is not True or not re.fullmatch(r"\d{4}", value.get("year_selected") or "", re.ASCII)):
@@ -255,6 +253,14 @@ def incidents_from_observation(value, year):
     rows, observed = value.get("rows"), value.get("students")
     if type(rows) is not list or type(observed) is not dict or type(value.get("total")) is not int:
         raise ValueError("A lista de ocorrências não corresponde à estrutura reconhecida.")
+    return rows, observed
+
+
+def incidents_from_observation(value, year):
+    """{'complete': bool, 'students': [{'sourceStudentId', 'name', 'classLabels', 'incidents'}],
+    'notices': [{'name', 'classLabel', 'incident', 'reason', 'sent'}]} (sent: the incident went).
+    'none': the list names no student, which is never taken for a complete reading of the year."""
+    rows, observed = _recognized_list(value, year)
     if value["total"] == 0 and not rows:
         return {"none": True, "complete": False, "students": [], "notices": []}
     complete = not value.get("failed_pages") and not value.get("failed_students") and len(rows) == value["total"]

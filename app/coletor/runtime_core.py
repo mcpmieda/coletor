@@ -13,7 +13,7 @@ from .institutional_access import AccessDenied
 from .limits import FIRST_YEAR
 from .manual_session import SessionError, failure_reason
 from .protected_storage import ProtectedStorage, StorageError
-from .agenda import (QUIET_REFRESH_SECONDS, READINGS, agendas, report_years, work_year, validate_schedule, validate_report_schedule,
+from .agenda import (QUIET_REFRESH_SECONDS, agendas, report_years, work_year, validate_schedule, validate_report_schedule, validate_years,
                      agenda_near, missed_new_slots)
 from .diary import (label, stamp)
 
@@ -225,10 +225,7 @@ class RuntimeCore:
         if settings['schedule'] is not None: validate_schedule(settings['schedule'])
         # A server before the automatic report has no reportSchedule: no report agenda.
         if settings.get('reportSchedule') is not None: validate_report_schedule(settings['reportSchedule'])
-        # Nor has one from before the years `reading` or `years`: the year asked, by its agenda.
-        if value.get('reading', 'agenda') not in READINGS: raise ValueError()
-        for y in value.get('years', ()):
-            if type(y['academicYear']) is not int or type(y['report']) is not bool or y['reading'] not in READINGS: raise ValueError()
+        validate_years(value)
         for c in value['classes']:
             if (type(c['classId']) is not int or c['classId'] < 1 or type(c['revision']) is not int
                     or c['revision'] < 0 or not label(c['sourceClassLabel'])): raise ValueError()

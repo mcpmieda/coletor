@@ -35,6 +35,14 @@ def school_zone(settings, report=False):
     return agenda['timezone']
 
 
+def validate_years(status):
+    """Refuses an answer that does not say how each year is read. An Ecossistema from before `reading`
+    or `years` says neither: the year asked, by its agenda."""
+    if status.get('reading', 'agenda') not in READINGS: raise ValueError()
+    for y in status.get('years', ()):
+        if type(y['academicYear']) is not int or type(y['report']) is not bool or y['reading'] not in READINGS: raise ValueError()
+
+
 def work_year(status):
     """The year whose frequency is read: the newest whose classes began (owner decision 22/12/2026)."""
     return max((y['academicYear'] for y in status.get('years', ()) if y['reading'] != 'closed'),

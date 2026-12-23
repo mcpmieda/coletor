@@ -392,8 +392,9 @@ class SmecelSignInTests(unittest.TestCase):
         driver = Catalog(SYNTHETIC_LOGIN['password'])
         def other(year): raise WorkerError('source_unavailable', 'other-year')
         driver.discover = other
+        source, storage = self.session(driver), Storage(SYNTHETIC_LOGIN)
         with self.assertRaises(SessionError) as waiting:
-            self.session(driver).operational_catalog(Storage(SYNTHETIC_LOGIN), 2027)
+            source.operational_catalog(storage, 2027)
         self.assertEqual((waiting.exception.reason, driver.logins, driver.opened), ('other-year', 0, list_url(2027)))
 
     def test_without_saved_login_or_session_a_person_is_needed(self):
