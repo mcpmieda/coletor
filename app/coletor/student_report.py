@@ -3,10 +3,11 @@
 The Smecel's own export link (relatorio_alunos_personalizado_xlsx.php) is fetched by the page the
 worker loaded, with the session's own request: no click on the page and no file on this computer.
 The school is the session's current one, as the Smecel's school switch lists it
-(ajax/listar_escolas_usuario.php: escola_atual), never a number in this code; the year is the
-Coletor's own (the class list's). Only the fields listed here are asked for (the student's name
-always comes): the 11 the Ecossistema's Conciliação uses (FIELDS) and the enrolment form's data for
-the online re-enrolment (PROFILE, issue #91). Never any other one (NEVER_ASKED).
+(ajax/listar_escolas_usuario.php: escola_atual), never a number in this code; the year is the one
+asked (the Ecossistema says which, and refuses a list whose classes are of another). Only the fields
+listed here are asked for (the student's name always comes): the 11 the Ecossistema's Conciliação
+uses (FIELDS) and the enrolment form's data for the online re-enrolment (PROFILE, issue #91). Never
+any other one (NEVER_ASKED).
 
 The xlsx is a zip of XML: it is read here, in memory, with the standard library only. The
 Conciliação's cells go raw as the ADM's reader takes them (text as text, dates and numbers as Excel
@@ -337,7 +338,8 @@ PROFILE_READERS = {"text": _plain_text, "cpf": _cpf, "cep": _cep,
 
 def rows_from_workbook(data):
     """The Ecossistema's report rows, one per enrolment of the school, in sheet order: the
-    Conciliação's fields (reportRowV1) and the enrolment form's data under `profile`."""
+    Conciliação's fields (reportRowV1) and the enrolment form's data under `profile`. None in a year
+    with nobody enrolled yet."""
     rows = []
     for number, cells in read_workbook(data):
         if not any(v not in (None, "") for v in cells.values()):
@@ -353,8 +355,6 @@ def rows_from_workbook(data):
             row[field] = value
         row["profile"] = {key: PROFILE_READERS[kind](cells.get(key)) for _, _, key, kind in PROFILE}
         rows.append(row)
-    if not rows:
-        raise ValueError("Relatório sem alunos.")
     if len(rows) > MAX_ROWS:
         raise ValueError("Relatório acima do limite.")
     return rows

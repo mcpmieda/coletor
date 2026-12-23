@@ -33,10 +33,11 @@ PURPOSES = ('session', 'queue', 'consent', 'credential')
 # question was asked again. Only leaving the account or the safe removal forgets them (clear).
 USER_PURPOSES = frozenset({'consent', 'credential'})
 USER_SCOPE = 'windows-user'  # Never a device binding: those are "<uuid>:<generation>".
-# What this computer last sent, one file per class diary and one for the school's weekly grid
-# (owner decision 22/10/2026). Only a comparison aid: lost or unreadable means "send in full".
+# What this computer last sent, one file per class diary, one per year's student list and one for the
+# school's weekly grid (owner decision 22/10/2026). Only a comparison aid: lost or unreadable means
+# "send in full".
 COPY_PREFIX = 'copy:'
-COPY_PURPOSE = re.compile(r'copy:(?:frequency-[1-9]\d{0,9}|schedule|student-report|incidents)', re.ASCII)
+COPY_PURPOSE = re.compile(r'copy:(?:(?:frequency|student-report)-[1-9]\d{0,9}|schedule|incidents)', re.ASCII)
 QUEUE_FILE = 'queue.dpapi'
 MAX_COPY_BYTES = 32 * 1024 * 1024
 # The only source a saved session may hold: no other cookie or origin can bring a second identity.

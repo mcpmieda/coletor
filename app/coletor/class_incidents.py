@@ -24,7 +24,7 @@ import re
 from datetime import date
 from urllib.parse import parse_qsl, urlsplit
 
-from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL
+from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL, OtherYear
 from .class_selection import ORIGIN
 
 LIST_PATH = "/sistema/escola/ocorrencias.php"
@@ -59,6 +59,7 @@ INCIDENTS_JS = """async ({year, seconds}) => {
     CONTEXT_JS,
     year_selected:document.querySelector('select[name=ano]')?.value??null};
   const counter=text.match(/(\\d+) alunos e turmas no filtro atual, (\\d+) por página/);
+  if(!Number(counter?.[1])&&!document.querySelector('a[href*="ocorrencias_aluno.php"]'))return {...scope,total:0,rows:[],students:{}};
   if(!counter)return {...scope,error:'incidents_counter_missing'};
   const total=Number(counter[1]),perPage=Number(counter[2]);
   const pages=Math.max(1,Math.ceil(total/perPage));
@@ -243,14 +244,19 @@ def _year_labels(enrolments, year):
 
 def incidents_from_observation(value, year):
     """{'complete': bool, 'students': [{'sourceStudentId', 'name', 'classLabels', 'incidents'}],
-    'notices': [{'name', 'classLabel', 'incident', 'reason', 'sent'}]} (sent: the incident went)."""
+    'notices': [{'name', 'classLabel', 'incident', 'reason', 'sent'}]} (sent: the incident went).
+    'none': the list names no student, which is never taken for a complete reading of the year."""
     if (type(value) is not dict or "error" in value or not matches_list(value.get("url"), year)
             or value.get("password_form") or value.get("context_organization") is not True
-            or value.get("context_school") is not True or value.get("year_selected") != str(year)):
-        raise ValueError(f"As ocorrências não correspondem ao ano e à escola reconhecidos ({ORGANIZATION} / {SCHOOL}).")
+            or value.get("context_school") is not True or not re.fullmatch(r"\d{4}", value.get("year_selected") or "", re.ASCII)):
+        raise ValueError(f"As ocorrências não correspondem à escola reconhecida ({ORGANIZATION} / {SCHOOL}).")
+    if value["year_selected"] != str(year):
+        raise OtherYear("As ocorrências são de outro ano letivo.")
     rows, observed = value.get("rows"), value.get("students")
     if type(rows) is not list or type(observed) is not dict or type(value.get("total")) is not int:
         raise ValueError("A lista de ocorrências não corresponde à estrutura reconhecida.")
+    if value["total"] == 0 and not rows:
+        return {"none": True, "complete": False, "students": [], "notices": []}
     complete = not value.get("failed_pages") and not value.get("failed_students") and len(rows) == value["total"]
     counts, names, classes = _listed_students(rows, year)
     students, notices = [], _Notices(names, classes)

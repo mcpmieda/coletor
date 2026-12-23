@@ -1,5 +1,5 @@
 """The agendas of the frequency and of the student report: their shape, their times, whether one is
-near and whether the school year still runs them.
+near and which school years they read.
 """
 from datetime import datetime, timedelta
 import copy
@@ -22,6 +22,9 @@ AGENDA_TAIL_SECONDS = 300
 # Shorter than AGENDA_LEAD_SECONDS (ecossistema#1450, finding 1): a time created or moved in the ADM at
 # least 10 min ahead is always seen before its near window starts.
 QUIET_REFRESH_SECONDS = 540
+# How a year's frequency is read, as the Ecossistema says from the calendar marked in it
+# (frequencyReadingV1): not before the classes begin, by the agenda, and by the button alone after them.
+READINGS = {'closed', 'agenda', 'button'}
 # A time of the agendas, 'HH:MM' from 00:00 to 23:59.
 TIME_PATTERN = r'(?:[01]\d|2[0-3]):[0-5]\d'
 
@@ -32,20 +35,26 @@ def school_zone(settings, report=False):
     return agenda['timezone']
 
 
-def year_over(status, now_ts):
-    """True once the school year's last school day has passed, as the calendar marked in the
-    Ecossistema says (owner decision 19/12/2026). A status without the day (no calendar marked, an
-    Ecossistema from before) never ends the year."""
-    last = status.get('lastSchoolDay')
-    return last is not None and datetime.fromtimestamp(now_ts, ZoneInfo(school_zone(status['settings']))).date().isoformat() > last
+def work_year(status):
+    """The year whose frequency is read: the newest whose classes began (owner decision 22/12/2026)."""
+    return max((y['academicYear'] for y in status.get('years', ()) if y['reading'] != 'closed'),
+               default=status['academicYear'])
 
 
-def agendas(status, now_ts):
-    """(frequency agenda, report agenda) in force. After the school year the frequency (with the
-    grid and the incidents) no longer starts by its agenda, only by its button; the student report
-    keeps its own, and still sends only what changed."""
+def report_years(status):
+    """The years whose student list is read now, the oldest first (owner decision 23/12/2026: a year's
+    until its 31 December, beside the next one's). An Ecossistema from before `years` has one alone."""
+    if 'years' not in status: return [] if status['settings']['paused'] else [status['academicYear']]
+    return sorted(y['academicYear'] for y in status['years'] if y['report'])
+
+
+def agendas(status):
+    """(frequency agenda, report agenda) in force. After the school year the frequency (with the grid
+    and the incidents) starts only by its button (owner decision 19/12/2026); the student report keeps
+    its own while there is a year's list to read."""
     settings = status['settings']
-    return (None if year_over(status, now_ts) else settings['schedule']), settings.get('reportSchedule')
+    return (settings['schedule'] if status.get('reading', 'agenda') == 'agenda' else None,
+            settings.get('reportSchedule') if report_years(status) else None)
 
 
 def validate_schedule(schedule):
@@ -142,9 +151,9 @@ def missed_new_slots(old_status, old_at, new_status, now_ts):
     """Today's collection times that the newer agenda has, the older one did not, and that already
     passed since the older answer (ecossistema#1450, finding 1): a time created or moved in the ADM
     while this computer was quiet runs once, late, instead of being skipped. Only within one quiet
-    refresh: a computer that was asleep or offline never replays."""
+    refresh: a computer that was asleep or offline never replays. Nor does another year's agenda."""
     try:
-        if old_status is None or old_at is None: return set()
+        if old_status is None or old_at is None or old_status['academicYear'] != new_status['academicYear']: return set()
         new, old = new_status['settings']['schedule'], old_status['settings']['schedule']
         if not new or new == old: return set()
         zone = ZoneInfo(new['timezone'])

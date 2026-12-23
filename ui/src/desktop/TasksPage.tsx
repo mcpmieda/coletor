@@ -14,7 +14,7 @@ import { IconButton, Stat, StatusChip } from './ui';
 import type { ColetorState } from './useColetor';
 
 // Routine waits, never shown as a problem on this page.
-const QUIET_CODES = new Set(['lease-busy', 'CANCELLED', 'NO_CLASSES_IN_SHIFT']);
+const QUIET_CODES = new Set(['lease-busy', 'CANCELLED', 'NO_CLASSES_IN_SHIFT', 'year-closed']);
 
 type Act = (work: Parameters<typeof call<Status>>[0], message?: string) => Promise<void>;
 type ReportRun = ReturnType<typeof groupReportRuns>[number];
@@ -48,7 +48,11 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
   // The report alone can be paused on this computer (owner request 05/11/2026); the frequency's
   // pause still stops both.
   const reportPaused = status?.report?.paused === true;
-  const nextReport = status?.active && !status.localPaused && !status.settings?.paused && !reportPaused ? nextReportRun(reportSchedule, new Date(nowMs)) : null;
+  // The school's pause is of the frequency's year: the list of another one goes on (owner decision
+  // 23/12/2026). With no year to read (January, before the next is created) the report waits for it.
+  const reportHeld = !!status?.settings?.paused && !status.reportYears?.length;
+  const noList = !reportHeld && status?.reportYears?.length === 0;
+  const nextReport = status?.active && !status.localPaused && !reportHeld && !noList && !reportPaused ? nextReportRun(reportSchedule, new Date(nowMs)) : null;
   const reportCode = status?.report?.code ?? null;
   const server = status?.studentReport ?? null;
   const credential = status?.credential?.saved === true;
@@ -102,7 +106,7 @@ export default function TasksPage({ state, errors24h, onOpenSettings }: Readonly
         classes={classes} schedule={schedule} draft={draft} next={next} nowMs={nowMs} last={last} act={act} onCollect={collectNow} onEdit={() => setEditing(true)} />
 
       <ReportCard status={status} running={running} reportRunning={reportRunning} busy={busy} credential={credential} reportSchedule={reportSchedule}
-        reportPaused={reportPaused} nextReport={nextReport} nowMs={nowMs} lastReport={lastReport} server={server} reportCode={reportCode}
+        reportPaused={reportPaused} held={reportHeld} noList={noList} nextReport={nextReport} nowMs={nowMs} lastReport={lastReport} server={server} reportCode={reportCode}
         act={act} onCollect={collectReportNow} onEdit={() => setEditingReport(true)} />
 
       {/* Mounted only while open: each opening starts from the saved agenda, and a closed editor costs nothing. */}
@@ -127,7 +131,7 @@ function nextText(status: Status | null, target: Date | null, nowMs: number): st
 
 function codeAlertStatus(code: string): 'default' | 'warning' | 'danger' {
   if (code === 'paused') return 'default';
-  return code === 'ACCESS_UNAVAILABLE' ? 'warning' : 'danger';
+  return code === 'ACCESS_UNAVAILABLE' || code === 'SOURCE_OTHER_YEAR' ? 'warning' : 'danger';
 }
 
 function CodeAlert({ code, onOpenSettings }: Readonly<{ code: string; onOpenSettings: () => void }>) {
@@ -230,7 +234,7 @@ function FrequencyCard({ status, running, reportRunning, collecting, busy, crede
   const scope = status?.classesMode === 'chosen' ? `${classes} turma(s) escolhida(s)` : 'todas as turmas da escola';
   return (
     <TaskCard icon={<LayoutList size={20} />} title="Frequência do Smecel" dim={!status?.active || status.localPaused}
-      subtitle={`Smecel → Ecossistema · ${scope}`}
+      subtitle={['Smecel → Ecossistema', status?.year && `ano letivo de ${status.year}`, scope].filter(Boolean).join(' · ')}
       chips={<>
         {!status?.active && <Chip size="sm" variant="soft">Desligada</Chip>}
         {status?.localPaused && <Chip size="sm" variant="soft">Pausada neste computador</Chip>}
@@ -267,25 +271,27 @@ function reportProgress(status: Status | null) {
 
 interface ReportCardProps {
   status: Status | null; running: boolean; reportRunning: boolean; busy: boolean; credential: boolean; reportSchedule: ReportSchedule | null;
-  reportPaused: boolean; nextReport: Date | null; nowMs: number; lastReport: ReportRun | null; server: Status['studentReport']; reportCode: string | null;
+  reportPaused: boolean; /** Paused by the school. */ held: boolean; /** No year has a list to read now. */ noList: boolean;
+  nextReport: Date | null; nowMs: number; lastReport: ReportRun | null; server: Status['studentReport']; reportCode: string | null;
   act: Act; onCollect: () => void; onEdit: () => void;
 }
 
-function ReportCard({ status, running, reportRunning, busy, credential, reportSchedule, reportPaused, nextReport, nowMs, lastReport, server, reportCode, act, onCollect, onEdit }: Readonly<ReportCardProps>) {
+function ReportCard({ status, running, reportRunning, busy, credential, reportSchedule, reportPaused, held, noList, nextReport, nowMs, lastReport, server, reportCode, act, onCollect, onEdit }: Readonly<ReportCardProps>) {
+  const years = status?.reportYears?.join(' e ');
   return (
     <TaskCard icon={<FileSpreadsheet size={20} />} title="Relatório de alunos"
-      subtitle="Smecel → Conciliação do Ecossistema · datas de matrícula e de transferência"
+      subtitle={['Smecel → Conciliação do Ecossistema', years && `alunos de ${years}`].filter(Boolean).join(' · ')}
       dim={!status?.active || status.localPaused || reportPaused || !reportSchedule?.enabled}
       chips={<>
         {!reportSchedule?.enabled && <Chip size="sm" variant="soft">Desligado</Chip>}
         {(reportPaused || status?.localPaused) && <Chip size="sm" variant="soft">Pausado neste computador</Chip>}
-        {status?.settings?.paused && <Chip size="sm" variant="soft" color="warning">Pausado na escola</Chip>}
+        {held && <Chip size="sm" variant="soft" color="warning">Pausado na escola</Chip>}
         {server?.outcome === 'review' && <Chip size="sm" variant="soft" color="warning">Confira na Conciliação</Chip>}
-        {server?.outcome === 'awaiting_relation' && <Chip size="sm" variant="soft" color="warning">Aguardando a Relação</Chip>}
+        {server?.outcome === 'awaiting_relation' && <Chip size="sm" variant="soft" color="warning">Aguardando a Conciliação</Chip>}
       </>}
       actions={<>
         {!status?.active || running || reportRunning ? null
-          : collectButton(status.localPaused || reportPaused || !!status.settings?.paused || !credential, onCollect)}
+          : collectButton(status.localPaused || reportPaused || held || noList || !credential, onCollect)}
         <IconButton label="Editar agenda do relatório" onPress={onEdit} isDisabled={!status?.settings}><Pencil size={16} /></IconButton>
         {status?.active && (
           <IconButton label={reportPaused ? 'Retomar o relatório neste computador' : 'Pausar o relatório neste computador'}
@@ -296,7 +302,7 @@ function ReportCard({ status, running, reportRunning, busy, credential, reportSc
         )}
       </>}
       progress={reportRunning ? reportProgress(status) : null}
-      agenda={reportText(reportSchedule)} next={fmtCountdown(nextReport, nowMs)}
+      agenda={reportText(reportSchedule)} next={noList ? 'quando o próximo ano for criado no Centro' : fmtCountdown(nextReport, nowMs)}
       last={lastReport && { status: lastReport.status, started: lastReport.started, summary: lastReport.detail }}>
       {server && <span>No Ecossistema: lido em {fmtDate(Date.parse(server.observedAt) / 1000)}{server.notes.counts ? ` · ${server.notes.counts.pending} pendente(s)` : ''}</span>}
       {reportCode && !QUIET_CODES.has(reportCode) && <span className="text-danger">{COLLECTOR_CODES[reportCode] ?? 'A última leitura não terminou.'}</span>}

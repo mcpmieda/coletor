@@ -206,13 +206,13 @@ class ManualSessionTests(unittest.TestCase):
             def load_credential(self): return {"email": "synthetic@example.invalid", "password": "synthetic"}
             def load_session(self): return None
         session = ManualSession(Dying, self.directory.name)
-        catalog = session.operational_catalog(Storage())
+        catalog = session.operational_catalog(Storage(), 2026)
         with self.assertRaises(SessionError) as failed:
             session.operational_capture(catalog["selected_class_ids"][0])
         self.assertEqual(failed.exception.reason, "worker-timeout")
         self.assertTrue(made[0].closed)
         # What the run does next (FrequencyRun._read_failed): the list again, in a new browser.
-        self.assertEqual(session.operational_catalog(Storage())["selected_class_ids"], catalog["selected_class_ids"])
+        self.assertEqual(session.operational_catalog(Storage(), 2026)["selected_class_ids"], catalog["selected_class_ids"])
         self.assertEqual(len(made), 2)
 
     def test_cancel_before_browser_launch_prevents_network(self):
@@ -381,12 +381,14 @@ class FailureReasonTests(unittest.TestCase):
         self.assertIn(f"control.abort(), {worker.PAGE_TIMEOUT_MS})", worker.DIARY_JS)
 
     def test_the_worker_names_each_failure_by_a_short_code(self):
-        from coletor.manual_worker import failure_kind
+        from coletor.class_catalog import OtherYear
+        from coletor.manual_worker import WORKER_REASONS, failure_kind
         class TimeoutError(Exception): pass  # The name Playwright gives its own.
         self.assertEqual(failure_kind(TimeoutError("Timeout 30000ms exceeded. SECRET")), "smecel-timeout")
         self.assertEqual(failure_kind(OSError("net::ERR_CONNECTION_RESET at https://x")), "network")
         self.assertEqual(failure_kind(ValueError("selected_class_unavailable")), "class-not-listed")
         self.assertEqual(failure_kind(ValueError("listing_changed")), "login-page")
+        self.assertEqual(WORKER_REASONS[failure_kind(OtherYear("A lista é de outro ano."))], "other-year")
         self.assertEqual(failure_kind(RuntimeError("anything else")), "source_unavailable")
 
     def test_the_pipe_carries_the_reason_and_keeps_the_old_code(self):

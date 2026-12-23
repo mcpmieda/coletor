@@ -7,7 +7,7 @@ import unicodedata
 from zoneinfo import ZoneInfo
 
 from .device_provider import FrequencyError, canonical_frequency
-from .limits import ACADEMIC_YEAR, MAX_STUDENTS
+from .limits import MAX_STUDENTS
 from .agenda import (DEFAULT_ZONE)
 
 # Every sourceVersion sent to the Ecossistema is a SHA-256 digest with this prefix.
@@ -99,7 +99,7 @@ def _captured_students(preview, source_class, server_class):
     """The students of a manual Smecel reading of this very class, the one the Centro links to it."""
     snapshot, capture = preview['snapshot'], preview['capture']
     if (preview.get('mode') != 'manual' or snapshot.get('source_format') != 'smecel-annual-v1'
-            or capture.get('destination') != 'local_memory' or snapshot.get('year') != ACADEMIC_YEAR
+            or capture.get('destination') != 'local_memory' or snapshot.get('year') != source_class['year']
             or snapshot.get('class_id') != source_class['class_id']): raise FrequencyError('source-invalid')
     expected = class_key(source_class['name'])
     if not expected or class_key(server_class['sourceClassLabel']) != expected: raise FrequencyError('source-invalid')
@@ -134,7 +134,7 @@ def _student_keys(records, students, source_class):
         duplicates[signature] = duplicates.get(signature, 0) + 1
         # An opaque source reference is not identity authority. The backend
         # resolves originalName+originalClass centrally on every observation.
-        reference = {'academicYear': ACADEMIC_YEAR, 'sourceClassId': source_class['class_id'],
+        reference = {'academicYear': source_class['year'], 'sourceClassId': source_class['class_id'],
                      'originalName': normalized_name, 'originalClass': normalized_class,
                      'duplicateOrdinal': duplicates[signature]}
         keys[student['source_student_ref']] = 'source:' + hashlib.sha256(canonical_frequency(reference)).hexdigest()
@@ -212,9 +212,9 @@ def collection_payload(preview, source_class, server_class, fencing, request_id,
     cutoff = datetime.fromtimestamp(stamp(capture['captured_at']), ZoneInfo(timezone_name)).date().isoformat()
     day_lessons = lessons_per_day(snapshot['records'])
     marks, coverage, unresolved_days, pending = _diary_positions(snapshot['records'], keys, cutoff, day_lessons)
-    version = hashlib.sha256(canonical_frequency({'academicYear': ACADEMIC_YEAR, 'sourceClassId': source_class['class_id'],
+    version = hashlib.sha256(canonical_frequency({'academicYear': source_class['year'], 'sourceClassId': source_class['class_id'],
         'observedAt': capture['captured_at'], 'htmlSha256': capture['html_sha256'], 'parserVersion': 'smecel-annual-v4'})).hexdigest()
-    return {'operation': 'collect', 'academicYear': ACADEMIC_YEAR, 'requestId': request_id, 'fencingToken': fencing,
+    return {'operation': 'collect', 'academicYear': source_class['year'], 'requestId': request_id, 'fencingToken': fencing,
             'classId': server_class['classId'], 'expectedRevision': server_class['revision'],
             'sourceVersion': SHA256_PREFIX + version, 'sourceClassId': source_class['class_id'],
             'sourceClassLabel': source_class['name'], 'observedAt': capture['captured_at'], 'rosterComplete': False,

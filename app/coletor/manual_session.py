@@ -5,7 +5,6 @@ import re
 import threading
 from urllib.parse import parse_qsl, urlsplit
 
-from .limits import ACADEMIC_YEAR
 from .service import read_diary
 
 SOURCE_ORIGIN = "https://www.smecel.com.br"
@@ -23,7 +22,7 @@ class SessionError(ValueError):
 # Short, data-free causes of a failed read, shown in Registros by the window.
 REASONS = {"smecel-timeout", "worker-timeout", "network", "login-page", "class-not-listed", "diary-structure",
            "page-changed", "too-large", "browser-closed", "unrecognized", "session-reset", "list-reload-failed",
-           "two-in-a-row", "browser-closing"}
+           "two-in-a-row", "browser-closing", "other-year"}
 
 
 def failure_reason(error, fallback=None):
@@ -159,12 +158,13 @@ class ManualSession:
                 self._catalog = catalog
                 self._state = "list_ready"
                 return self._catalog_reply()
-        except Exception:
+        except Exception as error:
             with self._lock:
                 if generation == self._generation:
                     self._catalog = None
                     self._state = "awaiting_user"
-            raise SessionError("Não foi possível reconhecer a lista deste ano/contexto. Confira o Smecel e limpe a busca da lista. Suas escolhas salvas foram preservadas.") from None
+            raise SessionError("Não foi possível reconhecer a lista deste ano/contexto. Confira o Smecel e limpe a busca da lista. Suas escolhas salvas foram preservadas.",
+                               failure_reason(error)) from None
 
     def save_choices(self, generation, ids, revision):
         from .class_selection import validate_ids
@@ -248,7 +248,7 @@ class ManualSession:
         from .class_catalog import CONTEXT_KEY, LIST_PATH
         return {"origin": SOURCE_ORIGIN, "list_path": LIST_PATH, "year": year, "context_key": CONTEXT_KEY}
 
-    def has_saved_class_selection(self):
+    def has_saved_class_selection(self, year):
         """Local scheduling hint, never proof that a source class is still available.
 
         Check the exact current Smecel context without opening Edge or reading
@@ -256,17 +256,17 @@ class ManualSession:
         list before any capture or upload.
         """
         if self._all_classes(): return True
-        saved = self._selections.read(self._list_scope(ACADEMIC_YEAR))["selection"]
+        saved = self._selections.read(self._list_scope(year))["selection"]
         return bool(saved and saved["selected_class_ids"])
 
-    def saved_class_count(self):
-        """How many classes are saved for the current context; display only.
+    def saved_class_count(self, year):
+        """How many classes are saved for that year; display only.
         None means every class of the school ('Todas as turmas')."""
         if self._all_classes(): return None
-        saved = self._selections.read(self._list_scope(ACADEMIC_YEAR))["selection"]
+        saved = self._selections.read(self._list_scope(year))["selection"]
         return len(saved["selected_class_ids"]) if saved else 0
 
-    def operational_catalog(self, storage):
+    def operational_catalog(self, storage, year):
         """Python-only collection adapter; never accepts HTML/catalog from UI."""
         credential = storage.load_credential() if hasattr(storage, 'load_credential') else None
         with self._lock:
@@ -280,22 +280,23 @@ class ManualSession:
             except SessionError: raise SessionError('SOURCE_READ_FAILED', 'browser-closing') from None
             driver = None
         if driver is None:
-            self._open_operational(storage, credential)
-        elif state not in {'awaiting_user', 'list_ready', 'preview_ready'} or not scope or scope['year'] != ACADEMIC_YEAR:
+            self._open_operational(storage, credential, year)
+        elif state not in {'awaiting_user', 'list_ready', 'preview_ready'} or not scope or scope['year'] != year:
             raise SessionError('SOURCE_LOGIN_REQUIRED')
         try:
             return self.discover(self.status()['generation'], True)
-        except SessionError:
-            # An expired Smecel session redirects the list to the login page.
-            if credential is None: raise
+        except SessionError as error:
+            # An expired Smecel session redirects the list to the login page; a list of another year is
+            # the Smecel's own, and signing in again brings the same one.
+            if credential is None or error.reason == 'other-year': raise
         self.sign_in(credential)
         return self.discover(self.status()['generation'], True)
 
-    def _open_operational(self, storage, credential):
+    def _open_operational(self, storage, credential, year):
         """A new isolated Edge on the class list, with the remembered Smecel session if there is one."""
         saved = storage.load_session()
         if saved is None and credential is None: raise SessionError('SOURCE_LOGIN_REQUIRED')
-        prepared = self.prepare_login(ACADEMIC_YEAR)
+        prepared = self.prepare_login(year)
         # Supply restored state before the isolated worker is started.
         driver = self._new_driver(credential is not None)
         if saved is not None: driver._storage_state = saved
@@ -329,10 +330,10 @@ class ManualSession:
             # A page that does not match what is recognized is 'unrecognized'; the worker says the rest.
             raise SessionError('SOURCE_READ_FAILED', failure_reason(error, 'unrecognized' if type(error) is ValueError else None)) from None
 
-    def operational_schedule(self):
+    def operational_schedule(self, year):
         """The school's weekly grid (owner decision 22/10/2026)."""
         from .class_schedule import schedule_from_observation
-        return self._operational_read(lambda driver: schedule_from_observation(driver.schedule()))
+        return self._operational_read(lambda driver: schedule_from_observation(driver.schedule(), year))
 
     def operational_incidents(self, year):
         """The school year's Smecel incidents (owner decision 29/10/2026)."""

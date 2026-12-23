@@ -39,20 +39,20 @@ class ClassFlowTests(unittest.TestCase):
         self.session.open(prepared['generation'],True)
         return prepared['generation']
     def test_unselected_school_context_is_not_eligible_for_leadership(self):
-        self.assertFalse(self.session.has_saved_class_selection())
+        self.assertFalse(self.session.has_saved_class_selection(2026))
         self.assertEqual(self.driver.opened, [])
         gen = self.enter(2025)
         listed = self.session.discover(gen, True)
         self.session.save_choices(gen, ['11'], listed['selection_revision'])
-        self.assertFalse(self.session.has_saved_class_selection())  # Not the 2026 context.
+        self.assertFalse(self.session.has_saved_class_selection(2026))  # Not the 2026 context.
         gen = self.enter(2026)
         listed = self.session.discover(gen, True)
-        self.assertFalse(self.session.has_saved_class_selection())
+        self.assertFalse(self.session.has_saved_class_selection(2026))
         saved = self.session.save_choices(gen, ['12'], listed['selection_revision'])
-        self.assertTrue(self.session.has_saved_class_selection())
+        self.assertTrue(self.session.has_saved_class_selection(2026))
         # "Desmarcar todas": every class of the list shown is unchosen.
         self.session.save_choices(gen, [], saved['selection_revision'])
-        self.assertFalse(self.session.has_saved_class_selection())
+        self.assertFalse(self.session.has_saved_class_selection(2026))
 
     def test_a_run_finishes_the_cleanup_the_last_one_could_not(self):
         class Storage:
@@ -61,7 +61,7 @@ class ClassFlowTests(unittest.TestCase):
             def save_session(self, state): pass
         self.driver.export_state = lambda: {'cookies': [], 'origins': []}
         storage = Storage()
-        self.session.operational_catalog(storage)
+        self.session.operational_catalog(storage, 2026)
         # The run ends; Windows still holds the browser's temporary files.
         held = [True]
         def close():
@@ -71,12 +71,12 @@ class ClassFlowTests(unittest.TestCase):
         self.assertTrue(self.session.status()['cleanup_pending'])
         # Still held at the next run: that run does not open a second browser, and fails as a read
         # (tried again), not as an expired login (which waits for a person when none is saved).
-        with self.assertRaises(SessionError) as held_again: self.session.operational_catalog(storage)
+        with self.assertRaises(SessionError) as held_again: self.session.operational_catalog(storage, 2026)
         self.assertEqual((str(held_again.exception), held_again.exception.reason), ('SOURCE_READ_FAILED', 'browser-closing'))
         self.assertEqual(len(self.driver.opened), 1)
         # Released: the next run finishes the cleanup and reads the list as usual.
         held[0] = False
-        listed = self.session.operational_catalog(storage)
+        listed = self.session.operational_catalog(storage, 2026)
         self.assertEqual(len(listed['catalog']['classes']), 2)
         self.assertEqual(len(self.driver.opened), 2)
         self.assertFalse(self.session.status()['cleanup_pending'])
@@ -126,8 +126,8 @@ class AllClassesTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.driver=Driver();self.session=ManualSession(lambda:self.driver,self.temp.name)
     def test_every_listed_class_is_selected_and_new_ones_join(self):
-        self.assertTrue(self.session.has_saved_class_selection())
-        self.assertIsNone(self.session.saved_class_count())
+        self.assertTrue(self.session.has_saved_class_selection(2026))
+        self.assertIsNone(self.session.saved_class_count(2026))
         self.driver.ids=['11']
         prepared=self.session.prepare_login(2026);self.session.open(prepared['generation'],True)
         listed=self.session.discover(prepared['generation'],True)

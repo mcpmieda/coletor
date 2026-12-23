@@ -11,6 +11,7 @@ export const SCENES = {
   pronto: 'Pronto',
   coletando: 'Coletando',
   'ano-encerrado': 'Ano letivo encerrado',
+  janeiro: 'Janeiro: só a lista do ano novo',
   reserva: 'Reserva (outro computador coleta)',
   erro: 'Smecel recusou o login',
   'primeira-vez': 'Primeira vez neste computador',
@@ -49,15 +50,19 @@ function pastRun(started: number, changed: number[]): HistoryEntry[] {
   return facts.reverse();
 }
 
+/** One year's student list, read and found the same, newest fact first. */
+const pastList = (finished: number, year: number): HistoryEntry[] => [
+  { at: finished, kind: 'report-finished', label: String(year), sent: 391, unchanged: true }, { at: finished - 20, kind: 'report-started', label: String(year) }];
+
 function world(scene: Scene) {
   const start = now();
   const history: HistoryEntry[] = [
-    ...pastRun(start - 15 * 60, []), { at: start - 22 * 60, kind: 'report-finished', sent: 391, unchanged: true }, { at: start - 22 * 60 - 20, kind: 'report-started' },
+    ...pastRun(start - 15 * 60, []), ...pastList(start - 22 * 60, YEAR),
     ...pastRun(start - 30 * 60, [4]), ...pastRun(start - 45 * 60, [1, 9]), { at: start - 3 * 3600, kind: 'activated' },
   ];
   const prefs: Preferences = { theme: 'system', fox: { version: 1, show: true, animate: true }, browser: { visible: false }, classes: { mode: 'all' }, notifications: { show: true } };
   const status: Status = {
-    state: 'ready', code: null, active: true, localPaused: false, persistent: true, yearOver: false, preparing: false,
+    state: 'ready', code: null, active: true, localPaused: false, persistent: true, year: YEAR, yearOver: false, reportYears: [YEAR], preparing: false,
     progress: { completed: 0, total: 0, classLabel: null },
     lastReceipt: { receivedAt: iso(start - 14 * 60), resolvedRecords: CLASSES.at(-1)!.students, unresolvedRecords: 0, conflicts: 0 },
     settings: { revision: 3, paused: false, schedule, reportSchedule },
@@ -68,6 +73,10 @@ function world(scene: Scene) {
   };
   const access = { authenticated: scene !== 'entrar', authorized: scene !== 'entrar' };
   if (scene === 'ano-encerrado') status.yearOver = true;
+  if (scene === 'janeiro') {
+    Object.assign(status, { yearOver: true, reportYears: [YEAR + 1] });
+    history.unshift(...pastList(start - 5 * 60, YEAR + 1));
+  }
   if (scene === 'reserva') Object.assign(status, { state: 'reserve', code: 'lease-busy' });
   if (scene === 'erro') {
     Object.assign(status, { state: 'login-required', code: 'SOURCE_LOGIN_FAILED' });
@@ -119,11 +128,12 @@ export function install(scene: Scene): void {
   function report(): Status {
     if (status.state === 'collecting' || status.report?.running) return live();
     status.report = { ...status.report!, running: true };
-    fact({ kind: 'report-started' });
+    const label = String(status.reportYears!.at(-1));
+    fact({ kind: 'report-started', label });
     window.setTimeout(() => {
       status.report = { ...status.report!, running: false };
       status.studentReport = { ...status.studentReport!, observedAt: iso(now()), receivedAt: iso(now()) };
-      fact({ kind: 'report-finished', sent: 391, unchanged: true });
+      fact({ kind: 'report-finished', label, sent: 391, unchanged: true });
     }, 4000);
     return live();
   }

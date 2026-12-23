@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-from coletor.class_catalog import catalog_from_observation, list_url, CONTEXT_KEY
+from coletor.class_catalog import catalog_from_observation, list_url, CONTEXT_KEY, OtherYear
 
 
 def observed(year=2026):
@@ -32,6 +32,16 @@ class ClassCatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError): catalog_from_observation(data,2026)
         for changes in ({'year_controls':['ANO LETIVO: 2024']},{'title_years':[2024]},{'url':list_url(2024)}):
             with self.assertRaises(ValueError):catalog_from_observation({**data,**changes},2025)
+
+    def test_a_list_the_smecel_shows_of_another_year_is_told_apart_from_a_page_not_recognized(self):
+        # A new year in the Smecel comes when it comes: the Coletor waits for it (owner, 23/12/2026).
+        asked = {**observed(2026), 'url': list_url(2027)}
+        with self.assertRaises(OtherYear): catalog_from_observation(asked, 2027)
+        for changes in ({'title_years': []}, {'title_years': [2026, 2027]}, {'year_controls': ['ANO LETIVO: 2027']},
+                        {'context_school': False}, {'password_form': True}):
+            with self.subTest(changes), self.assertRaises(ValueError) as refused:
+                catalog_from_observation({**asked, **changes}, 2027)
+            self.assertNotIsInstance(refused.exception, OtherYear)
 
     def test_filtered_hidden_and_gapped_rows_are_partial_and_not_revocation(self):
         data=observed();data['rows'][1]['visible']=False

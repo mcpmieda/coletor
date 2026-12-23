@@ -7,7 +7,7 @@ MAX_RECORDS = 130_000
 MAX_ISSUES = 1000
 MAX_NODES = 200_000
 
-# The school year of every request to the Ecossistema and of every Smecel page read. FIXED VALUE, in
-# this one place on purpose: the Ecossistema refuses any other year (server/attendance/service-v2.ts
-# checks the same number), so a new school year changes this line and the server together.
-ACADEMIC_YEAR = 2026
+# The year of the first question to the Ecossistema at each opening; its answer says which years there
+# are and what to read of each (agenda.py). FIXED VALUE that never changes with a new school year: the
+# first one of the Ecossistema, where it stays for good.
+FIRST_YEAR = 2026

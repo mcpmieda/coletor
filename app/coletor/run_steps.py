@@ -8,9 +8,8 @@ from zoneinfo import ZoneInfo
 
 from .device_provider import canonical_frequency
 from .institutional_access import AccessDenied
-from .limits import ACADEMIC_YEAR
 from .local_copy import (incident_changes, incident_keys, schedule_hash)
-from .manual_session import failure_reason
+from .manual_session import SessionError, failure_reason
 from .agenda import (school_zone)
 from .diary import (SHA256_PREFIX, class_key)
 from .runtime_core import (SAFE_CODES)
@@ -22,10 +21,11 @@ SCHEDULE_READ_SECONDS = 3600
 class RunSteps:
     """What a frequency run reads besides the diaries (FrequencyRuntime)."""
 
-    def _step(self, epoch, shown, label, work):
+    def _step(self, epoch, shown, label, fact, work):
         """One step of a frequency run besides its classes. `shown`: its name in the progress bar;
-        `label`: the one its failure is logged with. A failure here never fails the run: the frequency
-        already sent stands, and the step is tried again at the next run."""
+        `label`: the one its failure is logged with; `fact`: the kind it ends with. A failure here
+        never fails the run: the frequency already sent stands, and the step is tried again at the
+        next run."""
         with self._lock: self._progress['classLabel'] = shown
         try:
             work()
@@ -34,19 +34,20 @@ class RunSteps:
             # A stop, a pause or a lost authority (the institutional access itself, or the Ecossistema's
             # answer) stops the run as anywhere else; any other problem is only noted. FrequencyError is
             # an AccessDenied too.
-            code = getattr(error, 'code', None)
+            code, reason = getattr(error, 'code', None), failure_reason(error)
             if type(error) is AccessDenied or code in {'CANCELLED', 'paused', 'lease-fenced', 'not-authorized'}: raise
-            self._history.record('failure', code=code if code in SAFE_CODES else 'SOURCE_READ_FAILED', reason=failure_reason(error),
-                                 label=label)
+            # The Smecel shows this page of another year, the one before or the one after: a wait.
+            if reason == 'other-year': self._history.record(fact, sent=0, code='SOURCE_OTHER_YEAR')
+            else: self._history.record('failure', code=code if code in SAFE_CODES else 'SOURCE_READ_FAILED', reason=reason, label=label)
         finally:
             with self._lock: self._progress['completed'] += 1
 
     def run_steps(self, epoch, catalog, status, schedule_due):
         """What a frequency run reads after its classes, each a step of its own."""
         if schedule_due:  # Decided when the run began, with its count of steps.
-            self._step(epoch, 'Horário', 'Grade de horários',
+            self._step(epoch, 'Horário', 'Grade de horários', 'schedule-sent',
                        lambda: self._collect_schedule(epoch, catalog, status, school_zone(status['settings'])))
-        self._step(epoch, 'Ocorrências', 'Ocorrências', lambda: self._collect_incidents(epoch, catalog, status))
+        self._step(epoch, 'Ocorrências', 'Ocorrências', 'incidents-sent', lambda: self._collect_incidents(epoch, catalog, status))
 
     def _collect_schedule(self, epoch, catalog, status, zone):
         """The school's weekly grid for the Portal's "Horário" (owner decision 22/10/2026).
@@ -56,10 +57,10 @@ class RunSteps:
         version per change and only freshness otherwise. Each grid goes with the class's Smecel id
         (the frequency's), matched to the Centro through the class list like the diaries. A failure
         here never fails the frequency run: the grid is tried again at the next run."""
-        now = self._clock()
+        now, year = self._clock(), catalog['catalog']['scope']['year']
         def read():
             self._check(epoch, lease=False)
-            return self._source.operational_schedule()
+            return self._source.operational_schedule(year)
         # Read and compare first; the lease is taken again only when there is something to send.
         grids = self._verified(read)
         self._schedule_read_at = now
@@ -75,11 +76,11 @@ class RunSteps:
             self._history.record('schedule-sent', sent=0)  # Read and the same: "sem alteração".
             return
         observed = datetime.fromtimestamp(now, timezone.utc).isoformat()
-        version = hashlib.sha256(canonical_frequency({'academicYear': ACADEMIC_YEAR, 'observedAt': observed,
+        version = hashlib.sha256(canonical_frequency({'academicYear': year, 'observedAt': observed,
                                                       'grids': hashes})).hexdigest()
         try:
             self._hold_lease(epoch)
-            payload = {'operation': 'schedule-collect', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()),
+            payload = {'operation': 'schedule-collect', 'academicYear': year, 'requestId': str(uuid.uuid4()),
                        'fencingToken': self._lease['fencingToken'], 'sourceVersion': SHA256_PREFIX + version,
                        'observedAt': observed, 'classes': items}
             reply = self._committed(self._request(payload), payload)
@@ -112,6 +113,14 @@ class RunSteps:
             return self._source.operational_incidents(year)
         read_started = time.monotonic()
         reading = self._verified(read)
+        copy = self._load_copy('incidents')
+        if reading.get('none'):
+            # A year just begun, or a page that changed: with one sent before in the year it is the
+            # second. Nothing goes either way, or the year's incidents would leave the Portal.
+            if isinstance(copy, dict) and copy.get('year') == year and copy.get('items'):
+                raise SessionError('SOURCE_READ_FAILED', 'unrecognized')
+            self._history.record('incidents-sent', sent=0, unchanged=True, read_ms=round((time.monotonic() - read_started) * 1000))
+            return
         linked = {class_key(c['sourceClassLabel']): c for c in status['classes']}
         students = []
         for student in reading['students']:
@@ -123,7 +132,7 @@ class RunSteps:
         send_started = time.monotonic()
         now = self._clock()
         today = datetime.fromtimestamp(now, ZoneInfo(school_zone(status['settings']))).date().isoformat()
-        keys, copy = incident_keys(students), self._load_copy('incidents')
+        keys = incident_keys(students)
         changes = incident_changes(copy, students, keys, reading['complete'], year, today)
         facts = {'code': None if reading['complete'] else 'INCIDENTS_PARTIAL', 'notices': reading.get('notices'),
                  'read_ms': round((send_started - read_started) * 1000)}

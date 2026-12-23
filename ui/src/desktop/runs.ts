@@ -94,15 +94,25 @@ function sameText(e: HistoryEntry): string {
 function stepResult(e: HistoryEntry): StepResult {
   if (e.kind === 'classes-unchanged')
     return { label: 'Turmas sem alteração', detail: sameText(e), review: !!e.conflicts, readMs: e.readMs };
+  const other = e.code === 'SOURCE_OTHER_YEAR';
   if (e.kind === 'schedule-sent')
-    return { label: 'Horário', detail: e.sent ? `${e.sent} turma(s) com mudança` : 'sem alteração', review: false };
-  return { label: 'Ocorrências', detail: incidentsText(e), review: !!e.unresolved || e.code === 'INCIDENTS_PARTIAL' || !!e.noticeTotal,
+    return { label: 'Horário', detail: scheduleText(e), review: other };
+  return { label: 'Ocorrências', detail: incidentsText(e), review: other || !!e.unresolved || e.code === 'INCIDENTS_PARTIAL' || !!e.noticeTotal,
     readMs: e.readMs, sendMs: e.sendMs };
 }
 
+/** The Smecel turns to a new year when it does: until then the Coletor waits for its pages. */
+const OTHER_YEAR = 'o Smecel ainda mostra outro ano letivo';
+
+function scheduleText(e: HistoryEntry): string {
+  if (e.code === 'SOURCE_OTHER_YEAR') return OTHER_YEAR;
+  return e.sent ? `${e.sent} turma(s) com mudança` : 'sem alteração';
+}
+
 function incidentsText(e: HistoryEntry): string {
+  if (e.code === 'SOURCE_OTHER_YEAR') return OTHER_YEAR;
   return [`${e.sent ?? 0} ocorrência(s)${e.unchanged ? ' · sem alteração' : ''}`,
-    e.unresolved ? `${e.unresolved} aluno(s) sem par na Relação` : '',
+    e.unresolved ? `${e.unresolved} aluno(s) sem par na lista de alunos` : '',
     e.noticeTotal ? `${e.noticeTotal} ocorrência(s) para conferir no Smecel` : '',
     e.code === 'INCIDENTS_PARTIAL' ? 'leitura incompleta: nada é dado como apagado' : ''].filter(Boolean).join(' · ');
 }
@@ -136,9 +146,13 @@ interface ReportRun {
 }
 const REPORT_OUTCOME: Record<string, string> = {
   REPORT_REVIEW: 'nada aplicado: confira na Conciliação',
-  REPORT_PREPARING: 'aplicação continua na próxima leitura',
-  REPORT_AWAITING_RELATION: 'aguardando a Relação',
+  REPORT_AWAITING_RELATION: 'aguardando a Conciliação',
 };
+/** The year of a student list ('' in a fact from before there could be two). */
+const ofYear = (e: HistoryEntry) => (e.label ? ` de ${e.label}` : '');
+const withYear = (e: HistoryEntry, text: string) => (e.label ? `${e.label} · ${text}` : text);
+/** What a finished list left to see: a year with nobody enrolled yet is no news. */
+const reportNeedsLook = (e: HistoryEntry) => (!!e.code && e.code !== 'REPORT_EMPTY') || !!e.conflicts;
 
 /** Report runs (started → finished/failed) from the local history, newest first; running as in groupRuns. */
 export function groupReportRuns(entries: readonly HistoryEntry[], running = true): ReportRun[] {
@@ -147,12 +161,12 @@ export function groupReportRuns(entries: readonly HistoryEntry[], running = true
   for (const e of [...entries].sort((a, b) => a.at - b.at)) {
     if (e.kind === 'report-started') {
       if (current) runs.push({ ...current, status: 'error', finished: e.at, detail: INTERRUPTED });
-      current = { id: `r${e.at}`, started: e.at, finished: null, status: 'running', rows: 0, pending: 0, issues: 0, unchanged: false, detail: 'Lendo o relatório' };
+      current = { id: `r${e.at}`, started: e.at, finished: null, status: 'running', rows: 0, pending: 0, issues: 0, unchanged: false, detail: withYear(e, 'lendo o relatório') };
     } else if (e.kind === 'report-finished' && current) {
       runs.push(finishedReport(current, e));
       current = null;
     } else if (e.kind === 'report-failed' && current) {
-      runs.push({ ...current, finished: e.at, status: 'error', detail: problemText(e.code) });
+      runs.push({ ...current, finished: e.at, status: 'error', detail: withYear(e, problemText(e.code)) });
       current = null;
     }
   }
@@ -163,11 +177,12 @@ export function groupReportRuns(entries: readonly HistoryEntry[], running = true
 function finishedReport(run: ReportRun, e: HistoryEntry): ReportRun {
   const issues = e.conflicts ?? 0, pending = e.unresolved ?? 0;
   return { ...run, finished: e.at, rows: e.sent ?? 0, pending, issues, unchanged: !!e.unchanged,
-    status: e.code || issues || pending ? 'review' : 'ok', readMs: e.readMs, sendMs: e.sendMs,
-    detail: reportDetail(e) };
+    status: reportNeedsLook(e) || pending ? 'review' : 'ok', readMs: e.readMs, sendMs: e.sendMs,
+    detail: withYear(e, reportDetail(e)) };
 }
 
 function reportDetail(e: HistoryEntry): string {
+  if (e.code === 'REPORT_EMPTY') return 'nenhum aluno neste ano no Smecel';
   return [`${e.sent ?? 0} linha(s)${e.unchanged ? ' · sem alteração' : ' · enviado'}`,
     e.unresolved ? `${e.unresolved} pendente(s) na Conciliação` : '',
     e.conflicts ? `${e.conflicts} diferença(s) listada(s) na Conciliação` : '',
@@ -197,7 +212,7 @@ const EVENT_TEXT: Record<string, [Level, string]> = {
   'login-catch-up': ['info', 'Horário(s) perdido(s) esperando a entrada no Smecel: coletado logo depois, uma vez só.'],
   'standby-takeover': ['warn', 'O computador que coletava parou no meio: este assumiu e coletou o que faltava.'],
 };
-const QUIET = new Set(['lease-busy', 'paused', 'CANCELLED', 'NO_CLASSES_IN_SHIFT']);
+const QUIET = new Set(['lease-busy', 'paused', 'CANCELLED', 'NO_CLASSES_IN_SHIFT', 'year-closed']);
 /** Short, plain cause of each failure (Registros detail), instead of the technical code. */
 const FAILURE_CAUSE: Record<string, string> = {
   ACCESS_UNAVAILABLE: 'Internet ou Ecossistema fora do ar por um tempo.',
@@ -228,6 +243,7 @@ const REASON_TEXT: Record<string, string> = {
   'list-reload-failed': 'Depois da falha, a lista de turmas do Smecel também não abriu: o Smecel parece fora do ar.',
   'two-in-a-row': 'Dois diários seguidos não abriram: o Smecel parece fora do ar.',
   'browser-closing': 'O navegador da coleta anterior ainda estava fechando; a leitura é tentada de novo no próximo horário.',
+  'other-year': 'A página do Smecel veio com outro ano letivo.',
   'internal-error': 'Erro interno do Coletor. Informe ao suporte o local indicado.',
 };
 
@@ -240,7 +256,7 @@ function failureCause(e: HistoryEntry): string | undefined {
 }
 
 // The collector retries these by itself: worth seeing, not counted as failures.
-const TEMPORARY = new Set(['ACCESS_UNAVAILABLE']);
+const TEMPORARY = new Set(['ACCESS_UNAVAILABLE', 'SOURCE_OTHER_YEAR']);
 
 /** One readable line per history fact, newest first (Registros). */
 export function logEvents(entries: readonly HistoryEntry[]): LogEvent[] {
@@ -254,9 +270,9 @@ function logEvent(e: HistoryEntry): LogEvent {
     case 'class-sent': return classSentEvent(id, e);
     case 'classes-unchanged': return { id, at: e.at, level: e.conflicts ? 'warn' : 'info', message: `Turmas sem alteração · ${sameText(e)}` };
     case 'schedule-sent':
-      return { id, at: e.at, level: 'info', message: e.sent ? `Grade de horários enviada · ${e.sent} turma(s) com mudança` : 'Grade de horários conferida · sem alteração' };
+      return { id, at: e.at, level: 'info', message: `Grade de horários ${e.sent ? 'enviada' : 'conferida'} · ${scheduleText(e)}` };
     case 'incidents-sent': return incidentsEvent(id, e);
-    case 'report-started': return { id, at: e.at, level: 'info', message: 'Relatório de alunos: leitura iniciada.' };
+    case 'report-started': return { id, at: e.at, level: 'info', message: `Relatório de alunos${ofYear(e)}: leitura iniciada.` };
     case 'report-finished': return reportFinishedEvent(id, e);
     case 'report-failed': return reportFailedEvent(id, e);
     case 'class-failed':
@@ -277,7 +293,7 @@ function logEvent(e: HistoryEntry): LogEvent {
 
 function classSentEvent(id: string, e: HistoryEntry): LogEvent {
   const extra = [
-    e.unresolved ? `${e.unresolved} não reconhecido(s): nome sem par na Relação` : '',
+    e.unresolved ? `${e.unresolved} não reconhecido(s): nome sem par na lista de alunos` : '',
     e.conflicts ? `${e.conflicts} conflito(s): marcação mudou no Smecel, decida no Centro` : '',
   ].filter(Boolean).join(' · ');
   // The same diary as last sent is not sent again (owner request 28/10/2026: say so).
@@ -287,18 +303,19 @@ function classSentEvent(id: string, e: HistoryEntry): LogEvent {
 
 function incidentsEvent(id: string, e: HistoryEntry): LogEvent {
   return { id, at: e.at, level: e.unresolved || e.code === 'INCIDENTS_PARTIAL' || e.noticeTotal ? 'warn' : 'info',
-    message: `Ocorrências ${e.unchanged ? 'conferidas' : 'enviadas'} · ${incidentsText(e)}`, detail: incidentNotices(e), wrap: !!e.notices?.length };
+    message: `Ocorrências ${e.unchanged || e.code === 'SOURCE_OTHER_YEAR' ? 'conferidas' : 'enviadas'} · ${incidentsText(e)}`,
+    detail: incidentNotices(e), wrap: !!e.notices?.length };
 }
 
 function reportFinishedEvent(id: string, e: HistoryEntry): LogEvent {
-  return { id, at: e.at, level: e.code || e.conflicts ? 'warn' : 'info',
-    message: `Relatório de alunos ${e.unchanged ? 'conferido' : 'enviado'} · ${reportDetail(e)}` };
+  return { id, at: e.at, level: reportNeedsLook(e) ? 'warn' : 'info',
+    message: `Relatório de alunos${ofYear(e)} ${e.unchanged || e.code === 'REPORT_EMPTY' ? 'conferido' : 'enviado'} · ${reportDetail(e)}` };
 }
 
 function reportFailedEvent(id: string, e: HistoryEntry): LogEvent {
   const level: Level = TEMPORARY.has(e.code ?? '') ? 'warn' : 'error';
   const cause = e.code === 'SOURCE_READ_FAILED' ? 'o Smecel demorou ou falhou ao gerar o relatório. A próxima leitura tenta de novo.' : problemText(e.code);
-  return { id, at: e.at, level, message: `Relatório de alunos não lido: ${cause}`, detail: failureCause(e) };
+  return { id, at: e.at, level, message: `Relatório de alunos${ofYear(e)} não lido: ${cause}`, detail: failureCause(e) };
 }
 
 function failureLevel(code?: string): Level {

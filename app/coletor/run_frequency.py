@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 
 from .device_provider import FrequencyError
 from .institutional_access import AccessDenied
-from .limits import ACADEMIC_YEAR
 from .local_copy import (content_hash, is_current, unchanged_payload)
 from .manual_session import SessionError, failure_reason
 from .agenda import (school_zone)
@@ -90,7 +89,7 @@ class FrequencyRun:
 
     def _prepare_run(self, epoch, shifts):
         """(status, catalog, pairs, unmatched) of a run, known before any concession is taken."""
-        status = self._patiently(self._fresh, epoch)
+        status = self._patiently(self._current, epoch)
         # Another computer already holds the school's concession: the same refusal the Ecossistema
         # would give after this one had opened its Edge and read the Smecel's class list for nothing.
         if self._held_elsewhere(status): raise FrequencyError('lease-busy')
@@ -102,7 +101,7 @@ class FrequencyRun:
         if self._source_blocked: raise SessionError('SOURCE_LOGIN_REQUIRED')
         # Discover first. A saved ID without a class of the requested
         # shift must never acquire the school lease from an eligible PC.
-        catalog = self._access.run(lambda: self._source.operational_catalog(self._storage))
+        catalog = self._access.run(lambda: self._source.operational_catalog(self._storage, self._year))
         self._check(epoch, lease=False)  # No lease is owned until eligibility is confirmed.
         selected = set(catalog['selected_class_ids'])
         sources = [c for c in catalog['catalog']['classes'] if c['class_id'] in selected]
@@ -259,7 +258,7 @@ class FrequencyRun:
         same, reads.same = reads.same, []
         if not same: return
         self._hold_lease(epoch)
-        payload = {'operation': 'classes-unchanged', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()),
+        payload = {'operation': 'classes-unchanged', 'academicYear': self._lease['academicYear'], 'requestId': str(uuid.uuid4()),
                    'fencingToken': self._lease['fencingToken'],
                    'observedAt': datetime.fromtimestamp(self._clock(), timezone.utc).isoformat(),
                    'classes': [{'classId': central['classId'], 'contentHash': digest} for _, central, digest, _ in same]}
@@ -313,7 +312,7 @@ class FrequencyRun:
         # always failed in 2 s and every run stopped). The list is read again, as at the
         # start of the run; when even that fails, the Smecel is down and the run stops.
         try:
-            self._access.run(lambda: self._source.operational_catalog(self._storage))
+            self._access.run(lambda: self._source.operational_catalog(self._storage, self._year))
         except Exception as reload_error:
             if type(reload_error) is AccessDenied: raise
             stop = SessionError('SOURCE_READ_FAILED', 'list-reload-failed')
@@ -385,7 +384,7 @@ class FrequencyRun:
 
     @staticmethod
     def _pair_classes(sources, classes, shifts):
-        """Smecel classes matched to the Centro's Relatório/Relação link."""
+        """Smecel classes matched to the Centro's."""
         pairs, unmatched = [], []
         for source in sources:
             key = class_key(source['name'])
@@ -441,7 +440,7 @@ class FrequencyRun:
         return not whole
 
     def _receipt(self, payload):
-        reply = self._request({'operation': 'receipt', 'academicYear': ACADEMIC_YEAR, 'requestId': payload['requestId']})
+        reply = self._request({'operation': 'receipt', 'academicYear': payload['academicYear'], 'requestId': payload['requestId']})
         if reply.get('state') != 'ready' or reply.get('operation') != 'receipt' or reply.get('requestId') != payload['requestId']:
             raise FrequencyError('unavailable')
         if reply.get('result') is not None: return self._collection_receipt(reply['result'], payload)
@@ -529,7 +528,7 @@ class FrequencyRun:
                 continue
             # Never rewritten or re-signed: it is superseded by this run's
             # confirmed re-read (see _supersede), so nobody discards it by hand.
-            if payload.get('fencingToken') != self._lease['fencingToken']:
+            if any(payload.get(k) != self._lease[k] for k in ('academicYear', 'fencingToken')):
                 self._stale.setdefault(payload.get('sourceClassId'), []).append(payload)
                 continue
             self._send(payload, epoch)

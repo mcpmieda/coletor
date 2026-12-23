@@ -465,21 +465,21 @@ class UpdateWindowTests(unittest.TestCase):
         item = self.runtime(now)
         self.assertTrue(item.update_allowed())  # Never activated on this computer.
         self.assertFalse(item.update_allowed(collecting=True))  # Collecting, agenda not known yet.
-        item._status = {'settings': {'schedule': self.schedule(['12:00']), 'reportSchedule': None}}
+        item._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': self.schedule(['12:00']), 'reportSchedule': None}}
         self.assertTrue(item.update_allowed())
         # Between one collection and the next (owner decision 17/11/2026), never right before or after one.
-        item._status = {'settings': {'schedule': self.schedule(['02:45', '03:05']), 'reportSchedule': None}}
+        item._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': self.schedule(['02:45', '03:05']), 'reportSchedule': None}}
         self.assertTrue(item.update_allowed())  # The next one in five minutes: time enough.
-        item._status = {'settings': {'schedule': self.schedule(['03:03']), 'reportSchedule': None}}
+        item._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': self.schedule(['03:03']), 'reportSchedule': None}}
         self.assertFalse(item.update_allowed())  # In three minutes.
-        item._status = {'settings': {'schedule': self.schedule(['02:58']), 'reportSchedule': None}}
+        item._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': self.schedule(['02:58']), 'reportSchedule': None}}
         self.assertFalse(item.update_allowed())  # Two minutes ago: its run is about to begin.
-        item._status = {'settings': {'schedule': self.schedule(['02:57']), 'reportSchedule': None}}
+        item._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': self.schedule(['02:57']), 'reportSchedule': None}}
         self.assertTrue(item.update_allowed())
         report = {'timezone': 'America/Bahia', 'enabled': True, 'every': 30, 'from': '03:02', 'to': '04:00', 'weekdays': list(range(7))}
-        item._status = {'settings': {'schedule': self.schedule(['12:00']), 'reportSchedule': report}}
+        item._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': self.schedule(['12:00']), 'reportSchedule': report}}
         self.assertFalse(item.update_allowed())  # A report in two minutes.
-        item._status = {'settings': {'schedule': self.schedule(['12:00']), 'reportSchedule': None}}
+        item._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': self.schedule(['12:00']), 'reportSchedule': None}}
         with item._operation:
             self.assertFalse(item.update_allowed())
         item._pending_slots = {'x'}
@@ -510,7 +510,7 @@ class UpdateWithoutAccessTests(unittest.TestCase):
         return api
 
     def agenda(self, time):
-        return {'settings': {'reportSchedule': None, 'schedule': {'timezone': 'America/Bahia', 'rules': [
+        return {'academicYear': 2026, 'settings': {'paused': False, 'reportSchedule': None, 'schedule': {'timezone': 'America/Bahia', 'rules': [
             {'weekday': d, 'enabled': True, 'times': [time], 'recheck': None} for d in range(7)]}}}
 
     def test_a_computer_without_access_updates_even_with_collection_left_active(self):
