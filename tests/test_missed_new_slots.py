@@ -8,10 +8,10 @@ from coletor.agenda import QUIET_REFRESH_SECONDS, missed_new_slots
 ZONE = ZoneInfo('America/Bahia')
 
 
-def status(times):
+def status(times, year=2026):
     # Monday (weekday 1 in the Ecossistema's numbering), morning shift.
     rules = [{'weekday': 1, 'shift': 'matutino', 'enabled': True, 'times': times, 'recheck': None}]
-    return {'settings': {'schedule': {'timezone': 'America/Bahia', 'rules': rules}}}
+    return {'academicYear': year, 'settings': {'schedule': {'timezone': 'America/Bahia', 'rules': rules}}}
 
 
 def at(hour, minute):
@@ -27,13 +27,17 @@ class MissedNewSlotsTests(unittest.TestCase):
         self.assertEqual(missed_new_slots(status([]), at(13, 56), status(['14:30']), at(14, 4)), set())
         self.assertEqual(missed_new_slots(status(['14:00']), at(13, 50), status(['14:00']), at(14, 4)), set())
 
+    def test_the_agenda_of_another_year_replays_nothing(self):
+        # The computer turned to the new year since the older answer: every time of it would look new.
+        self.assertEqual(missed_new_slots(status([]), at(13, 56), status(['14:00'], 2027), at(14, 4)), set())
+
     def test_a_long_gap_never_replays(self):
         late = at(13, 50) + QUIET_REFRESH_SECONDS + 120
         self.assertEqual(missed_new_slots(status([]), at(13, 50), status(['14:00']), late), set())
 
     def test_no_previous_answer_or_a_malformed_one_returns_nothing(self):
         self.assertEqual(missed_new_slots(None, None, status(['14:00']), at(14, 4)), set())
-        self.assertEqual(missed_new_slots({'settings': {}}, at(13, 50), status(['14:00']), at(14, 4)), set())
+        self.assertEqual(missed_new_slots({'academicYear': 2026, 'settings': {}}, at(13, 50), status(['14:00']), at(14, 4)), set())
 
 
 if __name__ == '__main__':

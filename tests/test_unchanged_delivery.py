@@ -204,9 +204,9 @@ class TwoClassSource(Source):
     failed = False
     down = False  # The Smecel went down with that diary: the class list cannot be read again.
 
-    def operational_catalog(self, storage):
+    def operational_catalog(self, storage, year):
         if self.down and self.failed: raise SessionError('SOURCE_READ_FAILED', 'network')
-        classes = [{'class_id': f'1333{n}', 'name': f'TURMA SINTÉTICA {letter}', 'shift': 'matutino'} for n, letter in enumerate('AB', 1)]
+        classes = [{'class_id': f'1333{n}', 'year': 2026, 'name': f'TURMA SINTÉTICA {letter}', 'shift': 'matutino'} for n, letter in enumerate('AB', 1)]
         return {'selected_class_ids': [c['class_id'] for c in classes], 'unavailable_class_ids': [],
                 'catalog': {'scope': {'year': 2026}, 'classes': classes}}
 

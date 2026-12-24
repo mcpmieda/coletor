@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { failures24h, fmtCountdown, fmtDate, fmtDuration, groupRuns, logEvents, runSummary } from './runs';
+import { failures24h, fmtCountdown, fmtDate, fmtDuration, groupReportRuns, groupRuns, logEvents, runSummary } from './runs';
 import type { HistoryEntry } from '../collector';
 import manualSession from '../../../app/coletor/manual_session.py?raw';
 
@@ -119,11 +119,43 @@ test('the grid and the incidents are steps of the run and lines of the log (29/1
   expect(run.status).toBe('ok');
   expect(run.steps).toEqual([
     { label: 'Horário', detail: 'sem alteração', review: false },
-    { label: 'Ocorrências', detail: '370 ocorrência(s) · sem alteração · 2 aluno(s) sem par na Relação', review: true,
+    { label: 'Ocorrências', detail: '370 ocorrência(s) · sem alteração · 2 aluno(s) sem par na lista de alunos', review: true,
       readMs: undefined, sendMs: undefined },
   ]);
   const line = logEvents(entries).find(e => e.message.startsWith('Ocorrências'));
-  expect(line).toMatchObject({ level: 'warn', message: 'Ocorrências conferidas · 370 ocorrência(s) · sem alteração · 2 aluno(s) sem par na Relação' });
+  expect(line).toMatchObject({ level: 'warn', message: 'Ocorrências conferidas · 370 ocorrência(s) · sem alteração · 2 aluno(s) sem par na lista de alunos' });
+});
+
+test('each student list says its year, and a year with nobody enrolled yet is no problem', () => {
+  const entries: HistoryEntry[] = [
+    { at: 100, kind: 'report-started' }, { at: 110, kind: 'report-finished', sent: 390 },
+    { at: 200, kind: 'report-started', label: '2026' }, { at: 210, kind: 'report-failed', code: 'SOURCE_READ_FAILED', label: '2026', reason: 'smecel-timeout' },
+    { at: 220, kind: 'report-started', label: '2027' }, { at: 230, kind: 'report-finished', label: '2027', sent: 360, code: 'REPORT_AWAITING_RELATION' },
+    { at: 300, kind: 'report-started', label: '2028' }, { at: 310, kind: 'report-finished', label: '2028', sent: 0, code: 'REPORT_EMPTY' },
+  ];
+  expect(groupReportRuns(entries).map(r => [r.status, r.detail])).toEqual([
+    ['ok', '2028 · nenhum aluno neste ano no Smecel'],
+    ['review', '2027 · 360 linha(s) · enviado · aguardando a Conciliação'],
+    ['error', '2026 · Não foi possível ler o diário de uma turma no Smecel. A coleta tenta de novo no próximo horário.'],
+    ['ok', '390 linha(s) · enviado'],
+  ]);
+  const lines = logEvents(entries).map(e => [e.level, e.message]);
+  expect(lines[0]).toEqual(['info', 'Relatório de alunos de 2028 conferido · nenhum aluno neste ano no Smecel']);
+  expect(lines[3]).toEqual(['info', 'Relatório de alunos de 2027: leitura iniciada.']);
+  expect(lines[4][1]).toContain('Relatório de alunos de 2026 não lido');
+  expect(lines[7]).toEqual(['info', 'Relatório de alunos: leitura iniciada.']);
+});
+
+test('a Smecel that did not turn to the year yet is a wait, never a failure of the run', () => {
+  const entries: HistoryEntry[] = [
+    { at: 400, kind: 'collection-started', sent: 1 }, { at: 410, kind: 'class-sent', label: '6A', sent: 30 },
+    { at: 420, kind: 'schedule-sent', sent: 0, code: 'SOURCE_OTHER_YEAR' }, { at: 430, kind: 'incidents-sent', sent: 0, code: 'SOURCE_OTHER_YEAR' },
+    { at: 440, kind: 'collection-finished', sent: 1 }, { at: 500, kind: 'failure', code: 'SOURCE_OTHER_YEAR', reason: 'other-year' },
+  ];
+  const [run] = groupRuns(entries);
+  expect([run.status, ...run.steps.map(s => s.detail)]).toEqual(['ok', 'o Smecel ainda mostra outro ano letivo', 'o Smecel ainda mostra outro ano letivo']);
+  expect(failures24h(entries, 600_000)).toBe(0);
+  expect(logEvents(entries).map(e => e.message)).toContain('Grade de horários conferida · o Smecel ainda mostra outro ano letivo');
 });
 
 test('incidents to fix in the Smecel are a warning naming the student, one per line', () => {

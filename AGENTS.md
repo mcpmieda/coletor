@@ -21,7 +21,7 @@ O motor da coleta é um objeto só (`FrequencyRuntime`, em `app/coletor/frequenc
 | `run_frequency.py` | A coleta da frequência: lê cada diário, compara no computador e envia o que mudou |
 | `run_steps.py` | O que a coleta da frequência lê além dos diários: grade de horários e ocorrências |
 | `run_report.py` | A coleta do relatório de alunos |
-| `agenda.py` | Regras das agendas: formato, horários, fim do ano letivo (funções puras) |
+| `agenda.py` | Regras das agendas: formato, horários e que ano letivo cada uma lê (funções puras) |
 | `diary.py` | O diário no formato que o servidor recebe: chaves dos alunos, dias de aula, faltas (funções puras) |
 | `local_copy.py` | A comparação no computador: o que mudou desde o último envio |
 | `manual_session.py`, `manual_worker.py`, `edge.py` | O Edge isolado que lê o Smecel |
@@ -54,7 +54,7 @@ Além do seu arquivo de leitura (o roteiro da página, o endereço, a conferênc
 - Uma branch curta e um pull request por entrega. Merge por **merge commit**, só com os checks `verify` e `windows-portable` verdes. Não contorne checks.
 - O repositório é público. Nunca inclua dado real em código, teste, fixture, issue, commit, log ou captura de tela: nome de aluno, falta, ocorrência, página do Smecel, senha, token. Testes usam dados sintéticos. Uma sondagem no Smecel real imprime só contagens e formatos.
 - Não use `git add .` às cegas: confira o que vai no commit.
-- **Derive, não fixe.** Datas, limites e contagens vêm de configuração ou de dados (o calendário da escola, a lista do Smecel, a resposta do servidor). Um valor fixo inevitável fica num lugar só, com comentário dizendo que é fixo e quando precisa mudar (hoje: `ACADEMIC_YEAR` em `app/coletor/limits.py`, que muda junto com o servidor).
+- **Derive, não fixe.** Datas, limites e contagens vêm de configuração ou de dados (o calendário da escola, a lista do Smecel, a resposta do servidor). Um valor fixo inevitável fica num lugar só, com comentário dizendo que é fixo e quando precisa mudar (hoje: `FIRST_YEAR` em `app/coletor/limits.py`, o ano da primeira pergunta de cada abertura, que não muda com o ano letivo).
 - Textos da janela em português do Brasil, em linguagem simples para a Secretaria. Só o texto útil à operação: rótulo, resultado, estado e a mensagem indispensável. Nada de explicação técnica, justificativa de correção ou aviso que ninguém pediu.
 - Não altere proteção de branch, permissões, segredos, assinatura do instalador ou recursos de nuvem sem autorização explícita.
 
@@ -98,7 +98,8 @@ Nunca corte: validação nas fronteiras de confiança (o que vem do Smecel, da p
 - **Versões misturadas existem.** Mudança que envolve o Ecossistema entra primeiro no servidor e depois no Coletor. O Coletor novo tem de funcionar com o servidor anterior, e o servidor novo com Coletores antigos.
 - **Dois computadores.** Toda mudança na coleta considera o líder, o reserva, a concessão que expira e a troca entre eles no meio de um horário.
 - **O histórico local não guarda dado de aluno**, com a única exceção já documentada em `app/coletor/history.py`.
-- **Depois do último dia letivo** do calendário do Ecossistema, a frequência só começa pelo botão; o relatório segue pela agenda.
+- **O ano vem do Ecossistema** (decisões do responsável em 22 e 23/12/2026; BN-DEC-135 e 136 de lá). Cada resposta diz o que ler de cada ano, e nenhum ano novo nem data fica escrito aqui. A frequência trabalha no ano mais novo cujas aulas começaram e, depois do fim dele, só começa pelo botão. A lista de alunos é lida de cada ano que ele disser, às vezes de dois na mesma volta. Concessão, pausa, agenda e turmas escolhidas são de cada ano, e uma coleta não muda de ano no meio.
+- **O Smecel vira o ano quando vira.** Página que ele ainda mostra de outro ano é espera, nunca falha nem pedido de login.
 
 ## Antes de entregar: revise como quem será chamado quando quebrar
 
@@ -133,7 +134,7 @@ npm run dev --prefix ui
 
 Abra `http://127.0.0.1:5173`. No app do Claude, é a configuração `coletor-janela` do `.claude/launch.json` (`npm --prefix ui run dev`, porta 5173). Quando o responsável pedir "abra o preview do Coletor", é isso.
 
-- O preview fica em `ui/preview/`: uma ponte sintética no lugar do programa e as cenas (pronto, coletando, ano encerrado, reserva, erro, entrar, primeira vez), escolhidas no seletor do canto ou por `?cena=`.
+- O preview fica em `ui/preview/`: uma ponte sintética no lugar do programa e as cenas (pronto, coletando, ano encerrado, janeiro, reserva, erro, entrar, primeira vez), escolhidas no seletor do canto ou por `?cena=`.
 - Ele não entra no programa instalado: só o servidor de desenvolvimento troca a entrada da página pela do preview (`ui/vite.config.ts`).
 - Tela, estado ou método novo da ponte ganha sua parte no preview no mesmo PR, para a janela continuar abrindo inteira nele.
 - Só dados inventados. Nunca copie para o preview uma resposta real do programa.

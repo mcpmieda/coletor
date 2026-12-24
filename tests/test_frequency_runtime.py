@@ -1,6 +1,6 @@
 """Operational regressions with synthetic classes and students; no real login."""
 import copy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -67,7 +67,7 @@ class Provider:
         self.held = {}  # classId: the content hash of the class's last whole diary.
         self.forget = False  # As after a restore: nothing it can confirm.
         self.unresolved = 0  # Students of the class it does not recognize.
-        self.last_school_day = None  # The calendar's last school day ('YYYY-MM-DD'); None: no calendar marked.
+        self.reading = 'agenda'  # How the year asked is read: 'button' after its last school day.
     def storage_binding(self): return DEVICE, 1
     def frequency_request(self, payload):
         self.requests.append(copy.deepcopy(payload))
@@ -76,7 +76,7 @@ class Provider:
             return {'contractVersion': 2, 'state': 'ready', 'academicYear': 2026, 'serverTime': stamp(self.now),
                     'classes': [{'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'shift': 'matutino', 'revision': self.revision}],
                     'settings': {'revision': 0, 'paused': self.paused, 'schedule': self.shared_schedule},
-                    'lastSchoolDay': self.last_school_day}
+                    'reading': self.reading}
         if operation == 'receipt': return {'contractVersion': 2, 'state': 'ready', 'operation': 'receipt', 'requestId': payload['requestId'], 'result': self.results.get(payload['requestId'])}
         result = {'contractVersion': 2, 'state': 'committed', 'operation': operation, 'requestId': payload['requestId']}
         if operation == 'lease':
@@ -124,11 +124,11 @@ def preview():
 
 class Source:
     def __init__(self): self.closed = 0; self.reads = 0; self.on_capture = lambda: None
-    def operational_catalog(self, storage):
+    def operational_catalog(self, storage, year):
         return {'selected_class_ids': ['13331'], 'unavailable_class_ids': [], 'catalog': {'scope': {'year': 2026}, 'classes': [
-                {'class_id': '13331', 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'}]}}
+                {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'}]}}
     def operational_capture(self, class_id): self.reads += 1; self.on_capture(); return preview()
-    def operational_schedule(self): return {}  # No weekly grid unless a test gives one.
+    def operational_schedule(self, year): return {}  # No weekly grid unless a test gives one.
     def operational_incidents(self, year): return {'complete': True, 'students': []}  # None unless a test gives some.
     def preserve_and_close(self, storage): self.close()
     def remember_if_ready(self, storage): pass
@@ -395,7 +395,7 @@ class RuntimeTests(unittest.TestCase):
             storage.bind(device_id, 1)
             source = Source()
             selected = [True]
-            source.has_saved_class_selection = lambda: selected[0]
+            source.has_saved_class_selection = lambda year: selected[0]
             runtime = FrequencyRuntime(Access(), provider, source,
                                        storage=storage, clock=lambda: provider.now)
             runtime._active = True
@@ -426,9 +426,9 @@ class RuntimeTests(unittest.TestCase):
 
         # A saved selection is only a hint: if live discovery finds no
         # selected classes, the error also releases the school's lease.
-        source_a.operational_catalog = lambda storage: {
+        source_a.operational_catalog = lambda storage, year: {
             'selected_class_ids': [], 'unavailable_class_ids': [],
-            'catalog': {'classes': []}}
+            'catalog': {'scope': {'year': 2026}, 'classes': []}}
         primary.collect()
         self.assertEqual(primary.public_status()['code'], 'NO_SELECTED_CLASSES')
         self.assertIsNone(school['lease'])
@@ -477,9 +477,9 @@ class RuntimeTests(unittest.TestCase):
                                        clock=lambda: provider.now)
             storage.bind(identity, 1)
             source = Source()
-            source.operational_catalog = lambda st: {
+            source.operational_catalog = lambda st, year: {
                 'selected_class_ids': [class_id], 'unavailable_class_ids': [],
-                'catalog': {'classes': [{'class_id': class_id, 'name': name, 'shift': shift}]}}
+                'catalog': {'scope': {'year': 2026}, 'classes': [{'class_id': class_id, 'year': 2026, 'name': name, 'shift': shift}]}}
             view = preview()
             view['snapshot']['class_id'] = class_id
             for student in view['snapshot']['students']:
@@ -563,7 +563,7 @@ class RuntimeTests(unittest.TestCase):
             {'source_student_ref': 'row:1', 'date': '2026-02-23', 'lesson': 4, 'state': 'planned_unknown'},
             {'source_student_ref': 'row:1', 'date': '2026-02-23', 'lesson': 5, 'state': 'unmarked'},
         ]
-        payload = collection_payload(source, {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
+        payload = collection_payload(source, {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'},
                                      {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 99, DEVICE)
         self.assertEqual([(m['slot'], m['mark']) for m in payload['marks']], [(1, 'J')])
 
@@ -622,7 +622,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime._lease['fencingToken'], 1)
 
     def test_heartbeat_never_extends_lease_when_response_is_delayed(self):
-        self.runtime._lease = {'fencingToken': 1, 'deadline': NOW + 40}
+        self.runtime._lease = {'academicYear': 2026, 'fencingToken': 1, 'deadline': NOW + 40}
         old_deadline = self.runtime._lease['deadline']
         original = self.provider.frequency_request
 
@@ -637,7 +637,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertLessEqual(self.runtime._lease['deadline'], old_deadline)
 
     def test_old_uncommitted_fence_is_superseded_by_a_fresh_read_without_anyone(self):
-        payload = collection_payload(preview(), {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
+        payload = collection_payload(preview(), {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'},
                                      {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 500, DEVICE)
         self.storage.enqueue(payload)
         result = self.runtime.collect()
@@ -651,7 +651,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(any(e['kind'] == 'superseded' for e in self.runtime.recent_history(20)))
 
     def test_old_uncommitted_fence_of_a_class_not_read_now_is_kept(self):
-        other = collection_payload(preview(), {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
+        other = collection_payload(preview(), {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'},
                                    {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 500, DEVICE)
         other.update(sourceClassId='99999', sourceClassLabel='TURMA SINTÉTICA B')  # A class not read in this run.
         self.storage.enqueue(other)
@@ -661,7 +661,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(any(e['kind'] == 'superseded' for e in self.runtime.recent_history(20)))
 
     def test_old_uncommitted_fence_survives_a_failed_re_read(self):
-        payload = collection_payload(preview(), {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
+        payload = collection_payload(preview(), {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'},
                                      {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 500, DEVICE)
         self.storage.enqueue(payload)
         self.source.operational_capture = Mock(side_effect=SessionError('expired'))
@@ -672,9 +672,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(any(e['kind'] == 'superseded' for e in self.runtime.recent_history(20)))
 
     def test_all_classes_with_a_filtered_smecel_list_is_reported_not_called_complete(self):
-        self.source.operational_catalog = lambda storage: {
+        self.source.operational_catalog = lambda storage, year: {
             'selected_class_ids': ['13331'], 'unavailable_class_ids': [], 'all_classes': True,
-            'catalog': {'filtered': True, 'classes': [{'class_id': '13331', 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'}]}}
+            'catalog': {'scope': {'year': 2026}, 'filtered': True, 'classes': [{'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'}]}}
         result = self.runtime.collect()
         self.assertEqual(self.source.reads, 1)  # The visible class was still sent.
         self.assertEqual(result['code'], 'SOURCE_LIST_FILTERED')
@@ -704,10 +704,10 @@ class RuntimeTests(unittest.TestCase):
             self.provider.now += 3600
 
     def test_unlinked_class_in_a_shift_alerts_without_blocking(self):
-        self.source.operational_catalog = lambda storage: {
+        self.source.operational_catalog = lambda storage, year: {
             'selected_class_ids': ['13331', '99'], 'unavailable_class_ids': [], 'all_classes': True,
-            'catalog': {'classes': [{'class_id': '13331', 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'},
-                                    {'class_id': '99', 'name': 'AEE SEM LIGACAO', 'shift': 'vespertino'}]}}
+            'catalog': {'scope': {'year': 2026}, 'classes': [{'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'},
+                                    {'class_id': '99', 'year': 2026, 'name': 'AEE SEM LIGACAO', 'shift': 'vespertino'}]}}
         result = self.runtime.collect({'vespertino'})  # No linked class in this shift.
         self.assertEqual(result['code'], 'CLASS_RECONCILIATION_REQUIRED')
         self.assertEqual(self.source.reads, 0)
@@ -772,11 +772,11 @@ class RuntimeTests(unittest.TestCase):
         # Like the real session: a failed diary drops its class list until the list is read again.
         session = {'listed': False, 'catalogs': 0}
         self.session = session
-        def catalog(storage):
+        def catalog(storage, year):
             session['listed'] = True
             session['catalogs'] += 1
             return {'selected_class_ids': [str(13331 + i) for i in range(count)], 'unavailable_class_ids': [],
-                    'catalog': {'scope': {'year': 2026}, 'classes': [{'class_id': str(13331 + i), 'name': name, 'shift': 'matutino'} for i, name in enumerate(names)]}}
+                    'catalog': {'scope': {'year': 2026}, 'classes': [{'class_id': str(13331 + i), 'year': 2026, 'name': name, 'shift': 'matutino'} for i, name in enumerate(names)]}}
         self.source.operational_catalog = catalog
         def capture(class_id):
             self.source.reads += 1
@@ -843,10 +843,10 @@ class RuntimeTests(unittest.TestCase):
         names = self.several_classes(3, failing={'TURMA SINTÉTICA B'})
         first = self.source.operational_catalog
         calls = []
-        def catalog(storage):
+        def catalog(storage, year):
             calls.append(1)
             if len(calls) > 1: raise SessionError('SOURCE_READ_FAILED', 'smecel-timeout')
-            return first(storage)
+            return first(storage, year)
         self.source.operational_catalog = catalog
         self.runtime.collect()
         self.assertEqual(self.sent_classes(), [10])
@@ -971,7 +971,7 @@ class RuntimeTests(unittest.TestCase):
         result = captured_preview({'url': source_url('13331', 2026), 'password_form': False, 'html': html},
                                   '13331', 2026)
         label = result['snapshot']['students'][0]['original_class']
-        payload = collection_payload(result, {'class_id': '13331', 'name': label},
+        payload = collection_payload(result, {'class_id': '13331', 'year': 2026, 'name': label},
                                      {'classId': 10, 'sourceClassLabel': label, 'revision': 0}, 1, DEVICE)
         first = sorted({c['recordKey'] for c in payload['coverage']} | {r['recordKey'] for r in payload['records']})
         key = payload['records'][0]['recordKey']
@@ -1058,7 +1058,7 @@ class RuntimeTests(unittest.TestCase):
         wall = datetime.fromtimestamp(NOW + 3 * 3600, ZoneInfo('America/Bahia')).strftime('%H:%M')
         rule = next(r for r in agenda['rules'] if r['weekday'] == weekday and r['shift'] == 'matutino')
         rule.update(enabled=True, times=[wall])
-        self.runtime._status = {'settings': {'schedule': agenda, 'reportSchedule': None}}
+        self.runtime._status = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': agenda, 'reportSchedule': None}}
         self.runtime._status_at = NOW
         self.assertTrue(self.runtime._quiet(NOW + 60))
         # The refresh is due: one check, however far the agenda is.
@@ -1118,13 +1118,13 @@ class RuntimeTests(unittest.TestCase):
 
     def test_the_agenda_starts_nothing_after_the_last_school_day_and_the_button_still_collects(self):
         # Owner decision 19/12/2026: the agenda had no end, and the collection went on 42 times a day
-        # after the last school day (15/12/2026). The day comes from the calendar marked in the ADM.
+        # after the last school day (15/12/2026). The Ecossistema tells it from the calendar marked in it.
         now = datetime.fromtimestamp(NOW, timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('America/Bahia'))
         value = schedule()
         for rule in value['rules']:
             if rule['weekday'] == (now.weekday() + 1) % 7: rule.update(enabled=True, times=[now.strftime('%H:%M')])
         self.provider.shared_schedule = value
-        self.provider.last_school_day = (now.date() - timedelta(days=1)).isoformat()
+        self.provider.reading = 'button'
         # The button: a collection by hand goes as on any day.
         self.assertEqual(self.runtime.collect()['state'], 'ready')
         self.assertTrue(any(r['operation'] == 'collect' for r in self.provider.requests))
@@ -1137,8 +1137,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(self.runtime._operation.locked())
         # No frequency time is near any more: this computer asks the Ecossistema at the quiet pace.
         self.assertTrue(self.runtime._quiet(self.provider.now))
-        # On the last school day itself the agenda still runs.
-        self.provider.last_school_day = now.date().isoformat()
+        # Another calendar, or the next year: the agenda runs again.
+        self.provider.reading = 'agenda'
         self.runtime.tick()
         import time
         time.sleep(.02)
@@ -1146,19 +1146,37 @@ class RuntimeTests(unittest.TestCase):
         self.runtime.collect = manual
         self.assertIs(self.runtime.public_status()['yearOver'], False)
 
-    def test_a_status_without_the_last_school_day_never_ends_the_year(self):
-        # No calendar marked, or an Ecossistema from before: the agenda as it always was.
-        status = {'settings': {'schedule': schedule(), 'reportSchedule': None}}
-        self.assertFalse(agenda_rules.year_over(status, NOW))
-        self.assertFalse(agenda_rules.year_over({**status, 'lastSchoolDay': None}, NOW))
-        self.assertEqual(agenda_rules.agendas(status, NOW), (status['settings']['schedule'], None))
-        # After the year the frequency's agenda is void; the student report keeps its own.
+    def test_what_the_ecossistema_says_to_read_of_each_year(self):
+        frequency = schedule()
         report = {'timezone': 'America/Bahia', 'enabled': True, 'every': 30, 'from': '08:00', 'to': '09:00', 'weekdays': [1]}
-        over = {'settings': {**status['settings'], 'reportSchedule': report}, 'lastSchoolDay': '2026-01-05'}
-        self.assertEqual(agenda_rules.agendas(over, NOW), (None, report))
-        # A day that is not a date is no status at all.
-        self.provider.last_school_day = '15/12/2026'
-        with self.assertRaises(FrequencyError): self.runtime._fresh()
+        def said(year, reading, **years):
+            lines = [{'academicYear': int(name[1:]), 'report': line[0], 'reading': line[1]} for name, line in years.items()]
+            return {'academicYear': year, 'reading': reading, 'years': lines,
+                    'settings': {'paused': False, 'schedule': frequency, 'reportSchedule': report}}
+        def read(status): return agenda_rules.work_year(status), agenda_rules.report_years(status), agenda_rules.agendas(status)
+        # The school year of 2026, and the days after it: the frequency stops, the list goes on.
+        self.assertEqual(read(said(2026, 'agenda', y2026=(True, 'agenda'))), (2026, [2026], (frequency, report)))
+        self.assertEqual(read(said(2026, 'button', y2026=(True, 'button'))), (2026, [2026], (None, report)))
+        # 2027 created still in December: both lists. In January, only the new year's.
+        self.assertEqual(read(said(2026, 'button', y2027=(True, 'closed'), y2026=(True, 'button'))), (2026, [2026, 2027], (None, report)))
+        self.assertEqual(read(said(2026, 'button', y2026=(False, 'button'), y2027=(True, 'closed'))), (2026, [2027], (None, report)))
+        # January without the next year: nothing is read by any agenda.
+        self.assertEqual(read(said(2026, 'button', y2026=(False, 'button'))), (2026, [], (None, None)))
+        # Its first school day: it is the year to work in, whichever was asked.
+        self.assertEqual(agenda_rules.work_year(said(2026, 'button', y2026=(False, 'button'), y2027=(True, 'agenda'))), 2027)
+        self.assertEqual(read(said(2027, 'agenda', y2026=(False, 'button'), y2027=(True, 'agenda'))), (2027, [2027], (frequency, report)))
+        # An Ecossistema from before the years: its own, as always.
+        before = {'academicYear': 2026, 'settings': {'paused': False, 'schedule': frequency, 'reportSchedule': report}}
+        self.assertEqual(read(before), (2026, [2026], (frequency, report)))
+        self.assertEqual(read({**before, 'settings': {**before['settings'], 'paused': True}}), (2026, [], (frequency, None)))
+
+    def test_a_status_that_does_not_say_how_a_year_is_read_is_no_status(self):
+        for change in ({'reading': 'sometimes'}, {'years': None}, {'years': [{'academicYear': 2026, 'report': True}]},
+                       {'years': [{'academicYear': '2026', 'report': True, 'reading': 'agenda'}]},
+                       {'years': [{'academicYear': 2026, 'report': 1, 'reading': 'agenda'}]}):
+            with self.subTest(change), patch.object(Provider, 'frequency_request', autospec=True,
+                    side_effect=lambda provider, payload, answer=Provider.frequency_request: {**answer(provider, payload), **change}):
+                with self.assertRaises(FrequencyError): self.runtime._fresh()
 
     def test_slot_reached_during_a_long_collection_runs_once_right_after(self):
         zone = __import__('zoneinfo').ZoneInfo('America/Bahia')
@@ -1217,7 +1235,7 @@ class RuntimeTests(unittest.TestCase):
     def test_same_name_twice_keeps_each_card_key_when_the_page_swaps_them(self):
         # 21/10/2026: one student with two enrolments in 7A/8A; the Smecel swapped the two cards
         # between captures and every collection moved all their days from one key to the other.
-        source = {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'}
+        source = {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'}
         central = {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}
         old = [('2026-03-02', 'planned_unknown'), ('2026-05-20', 'absent')]   # first enrolment
         new = [('2026-06-22', 'absent'), ('2026-10-20', 'excused_absent')]  # current one
@@ -1244,7 +1262,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_preview_or_different_header_cannot_be_promoted(self):
         value = preview(); value['mode'] = 'demo'
-        source = {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'}
+        source = {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'}
         central = {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}
         with self.assertRaises(FrequencyError): collection_payload(value, source, central, 1, DEVICE)
 
@@ -1252,7 +1270,7 @@ class RuntimeTests(unittest.TestCase):
         first = preview()
         second = copy.deepcopy(first)
         second['capture']['captured_at'] = stamp(NOW + 60)
-        source = {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'}
+        source = {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'}
         central = {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}
         one = collection_payload(first, source, central, 1, DEVICE)
         two = collection_payload(second, source, central, 2, DEVICE)
@@ -1408,7 +1426,7 @@ class RuntimeTests(unittest.TestCase):
             return reply
         self.provider.frequency_request = held
         catalog = self.source.operational_catalog
-        self.source.operational_catalog = lambda storage: catalogs.append(1) or catalog(storage)
+        self.source.operational_catalog = lambda storage, year: catalogs.append(1) or catalog(storage, year)
         self.runtime._last_schedule = self.provider.shared_schedule
         self.assertEqual(self.runtime.collect({'matutino'})['state'], 'reserve')
         self.assertEqual((catalogs, self.source.reads), ([], 0))
@@ -1508,7 +1526,7 @@ class LessonsPerDayTests(unittest.TestCase):
             for ref, name in (('row:1', 'ALUNO UM'), ('row:2', 'ALUNO DOIS'))]
         value['snapshot']['records'] = records
         value['capture']['captured_at'] = captured_at
-        return collection_payload(value, {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
+        return collection_payload(value, {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'},
                                   {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 1, DEVICE)
 
     def test_fp_from_the_change_on_is_pending_and_before_it_counts_as_before(self):
@@ -1576,7 +1594,7 @@ class LessonsPerDayTests(unittest.TestCase):
             {'source_student_ref': ref, 'display_name': name, 'original_class': 'TURMA SINTÉTICA A'}
             for ref, name in (('row:1', 'ALUNO UM'), ('row:2', 'ALUNO DOIS'))]
         value['snapshot']['records'] = self.records()
-        payload = collection_payload(value, {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
+        payload = collection_payload(value, {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'},
                                      {'classId': 10, 'sourceClassLabel': 'TURMA SINTÉTICA A', 'revision': 0}, 1, DEVICE)
         slots = {c['date']: c['slots'] for c in payload['coverage']}
         self.assertEqual(slots['2026-03-09'], [1, 2, 3, 4, 5])

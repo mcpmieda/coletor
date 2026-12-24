@@ -1,6 +1,6 @@
 """A wait of the scheduler always ends: one that nothing can consume held back the quiet checks and
 the automatic update of a computer that was waiting for a person (19/12/2026)."""
-from datetime import datetime, timedelta
+from datetime import datetime
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -20,15 +20,14 @@ class WaitsEndTests(unittest.TestCase):
             if rule['weekday'] == (now.weekday() + 1) % 7 and rule['shift'] == 'matutino':
                 rule.update(enabled=True, times=[now.strftime('%H:%M')])
         self.provider.shared_schedule = agenda
-        return now
 
     def test_a_retry_left_by_the_button_runs_after_the_school_year(self):
         self.storage.enable()
         self.storage.save_credential('synthetic@example.invalid', 'synthetic')
-        now = self.agenda_now()
-        self.provider.last_school_day = (now.date() - timedelta(days=1)).isoformat()
+        self.agenda_now()
+        self.provider.reading = 'button'
         catalog = self.source.operational_catalog
-        def expired(storage): raise SessionError('SOURCE_LOGIN_REQUIRED')
+        def expired(storage, year): raise SessionError('SOURCE_LOGIN_REQUIRED')
         self.source.operational_catalog = expired
         self.runtime.collect()  # The button, with the Smecel session expired.
         self.assertIsNotNone(self.runtime._login_retry)

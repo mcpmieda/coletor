@@ -11,11 +11,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from coletor.class_catalog import CONTEXT_KEY, LIST_PATH
+from coletor.class_catalog import CONTEXT_KEY, LIST_PATH, list_url
 from coletor.desktop_api import DesktopApi
 from coletor.diary import class_key, collection_payload
 from coletor.history import CollectorHistory, RETENTION_SECONDS
 from coletor.manual_session import SOURCE_ORIGIN, ManualSession, SessionError
+from coletor.manual_worker import WorkerError
 from coletor.protected_storage import ProtectedStorage, StorageError, windows_question
 from coletor.resume_store import ResumeStore
 from coletor.tray_winforms import hides_on_close, tray_text
@@ -38,17 +39,17 @@ class ClassLinkTests(unittest.TestCase):
     def test_payload_accepts_spacing_differences_between_smecel_pages(self):
         preview = base.preview()
         preview['snapshot']['students'][0]['original_class'] = 'TURMA  SINTÉTICA-A'
-        payload = collection_payload(preview, {'class_id': '13331', 'name': 'TURMA SINTÉTICA A'},
+        payload = collection_payload(preview, {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A'},
                                      {'classId': 10, 'sourceClassLabel': 'Turma Sintetica A', 'revision': 0}, 1, base.DEVICE)
         self.assertEqual(payload['classId'], 10)
 
     def test_unlinked_class_does_not_stop_the_others_and_is_reported(self):
         alerts = []
         self.runtime._on_alert = alerts.append
-        classes = [{'class_id': '13331', 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'},
-                   {'class_id': '13332', 'name': 'TURMA SEM LIGAÇÃO', 'shift': 'matutino'}]
-        self.source.operational_catalog = lambda storage: {'selected_class_ids': ['13331', '13332'],
-                                                           'unavailable_class_ids': [], 'catalog': {'classes': classes}}
+        classes = [{'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'},
+                   {'class_id': '13332', 'year': 2026, 'name': 'TURMA SEM LIGAÇÃO', 'shift': 'matutino'}]
+        self.source.operational_catalog = lambda storage, year: {'selected_class_ids': ['13331', '13332'],
+                                                           'unavailable_class_ids': [], 'catalog': {'scope': {'year': 2026}, 'classes': classes}}
         result = self.runtime.collect()
         self.assertEqual(result['code'], 'CLASS_RECONCILIATION_REQUIRED')
         self.assertEqual(len([r for r in self.provider.requests if r['operation'] == 'collect']), 1)
@@ -101,10 +102,10 @@ class ClassLinkTests(unittest.TestCase):
         self.storage.save_credential(**SYNTHETIC_LOGIN)
         self._agenda_now()
         calls = []
-        def catalog(storage):
+        def catalog(storage, year):
             calls.append(1)
             if len(calls) == 1: raise SessionError('SOURCE_LOGIN_REQUIRED')
-            return base.Source.operational_catalog(self.source, storage)
+            return base.Source.operational_catalog(self.source, storage, year)
         self.source.operational_catalog = catalog
         self.runtime.tick()
         self._wait_idle()
@@ -265,7 +266,7 @@ class ProtectedLoginTests(unittest.TestCase):
         driver.export_state = lambda: {'cookies': [{'domain': 'www.smecel.com.br'}], 'origins': []}
         source_directory = tempfile.TemporaryDirectory(); self.addCleanup(source_directory.cleanup)
         source = ManualSession(lambda: driver, source_directory.name)
-        reply = source.operational_catalog(reopened)  # Signs in with the saved login.
+        reply = source.operational_catalog(reopened, 2026)  # Signs in with the saved login.
         self.assertEqual(driver.logins, 1)
         self.assertEqual(reply['catalog']['classes'][0]['class_id'], '13331')
         self.assertEqual(path.read_bytes(), stale)  # Reading never deletes.
@@ -282,7 +283,7 @@ class ProtectedLoginTests(unittest.TestCase):
         source = ManualSession(lambda: driver, source_directory.name)
         reopened = self.reopened(NEW_DEVICE, 1)
         with self.assertRaisesRegex(SessionError, 'SOURCE_LOGIN_REQUIRED'):
-            source.operational_catalog(reopened)
+            source.operational_catalog(reopened, 2026)
         self.assertIsNone(driver.opened)
 
     def test_session_errors_that_are_not_an_earlier_authorization_still_show(self):
@@ -376,7 +377,7 @@ class SmecelSignInTests(unittest.TestCase):
 
     def test_saved_login_opens_the_class_list(self):
         driver = Catalog(SYNTHETIC_LOGIN['password'])
-        reply = self.session(driver).operational_catalog(Storage(SYNTHETIC_LOGIN))
+        reply = self.session(driver).operational_catalog(Storage(SYNTHETIC_LOGIN), 2026)
         self.assertEqual(driver.logins, 1)
         self.assertEqual(reply['catalog']['classes'][0]['class_id'], '13331')
 
@@ -384,14 +385,23 @@ class SmecelSignInTests(unittest.TestCase):
         driver = Catalog('another-password')
         source, storage = self.session(driver), Storage(SYNTHETIC_LOGIN)
         with self.assertRaisesRegex(SessionError, 'SOURCE_LOGIN_FAILED'):
-            source.operational_catalog(storage)
+            source.operational_catalog(storage, 2026)
         self.assertEqual(driver.logins, 1)
+
+    def test_a_list_of_another_year_is_not_signed_in_again(self):
+        driver = Catalog(SYNTHETIC_LOGIN['password'])
+        def other(year): raise WorkerError('source_unavailable', 'other-year')
+        driver.discover = other
+        source, storage = self.session(driver), Storage(SYNTHETIC_LOGIN)
+        with self.assertRaises(SessionError) as waiting:
+            source.operational_catalog(storage, 2027)
+        self.assertEqual((waiting.exception.reason, driver.logins, driver.opened), ('other-year', 0, list_url(2027)))
 
     def test_without_saved_login_or_session_a_person_is_needed(self):
         driver = Catalog(SYNTHETIC_LOGIN['password'])
         source, storage = self.session(driver), Storage(None)
         with self.assertRaisesRegex(SessionError, 'SOURCE_LOGIN_REQUIRED'):
-            source.operational_catalog(storage)
+            source.operational_catalog(storage, 2026)
         self.assertIsNone(driver.opened)
 
 

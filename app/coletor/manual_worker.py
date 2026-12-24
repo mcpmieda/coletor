@@ -51,7 +51,7 @@ WORKER_REASONS = {
     "smecel-timeout": "smecel-timeout", "network": "network", "class-not-listed": "class-not-listed",
     "login-page": "login-page", "page_changed": "page-changed", "report_too_large": "too-large",
     "transport_limit": "too-large", "schedule_unavailable": "login-page", "incidents_unavailable": "login-page",
-    "report_unavailable": "login-page", "schedule_incomplete": "unrecognized",
+    "report_unavailable": "login-page", "schedule_incomplete": "unrecognized", "other-year": "other-year",
 }
 
 
@@ -66,6 +66,8 @@ def failure_kind(error):
         return "class-not-listed"
     if isinstance(error, ValueError) and text == "listing_changed":
         return "login-page"  # The list redirected: the Smecel session ended.
+    if getattr(error, "reason", None) == "other-year":
+        return "other-year"  # class_catalog.OtherYear.
     return "source_unavailable"
 
 

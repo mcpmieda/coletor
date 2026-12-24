@@ -11,14 +11,16 @@ export interface ReportSchedule {
 /** What the Ecossistema did with the last automatic report (no student names reach a device). */
 interface StudentReportState {
   observedAt: string; receivedAt: string; changedAt: string;
-  outcome: 'applied' | 'preparing' | 'awaiting_relation' | 'review'; rows: number;
+  outcome: 'applied' | 'awaiting_relation' | 'review'; rows: number;
   notes: { counts: { rows: number; linked: number; pending: number } | null; differences: string[]; invalid: unknown[] };
 }
 export interface CollectorStatus {
   state: 'connect' | 'ready' | 'reserve' | 'collecting' | 'paused' | 'login-required' | 'error';
   code: string | null; active: boolean; localPaused: boolean; persistent: boolean;
-  /** The school year's last school day has passed: the frequency starts only by its button. */
-  yearOver?: boolean;
+  /** The school year whose frequency is read, and whether it ended: then only its button starts it. */
+  year?: number | null; yearOver?: boolean | null;
+  /** The years whose student list is read now, oldest first. */
+  reportYears?: number[] | null;
   progress: { completed: number; total: number; classLabel: string | null };
   /** A run started and is still signing in / reading the class list: show the bar already. */
   preparing?: boolean;
@@ -58,7 +60,7 @@ export const COLLECTOR_CODES: Record<string, string> = {
   'SOURCE_CLASS_UNAVAILABLE': 'Há turma escolhida fora da lista do Smecel. Carregue as turmas de novo.',
   'CLASS_RECONCILIATION_REQUIRED': 'As demais turmas foram enviadas. Há turma do Smecel sem ligação no Centro; confira a Importação.',
   'SOURCE_LIST_FILTERED': 'O Smecel mostrou a lista de turmas filtrada. As turmas visíveis foram enviadas; confira se há pesquisa ativa na lista do Smecel.',
-  'CENTER_CLASSES_REQUIRED': 'Importe a Relação e o Relatório no Centro de Administração.',
+  'CENTER_CLASSES_REQUIRED': 'Importe a lista de alunos no Centro de Administração.',
   'NO_SELECTED_CLASSES': 'Entre no Smecel e marque as turmas deste computador.',
   'PROTECTED_STORAGE_UNAVAILABLE': 'O Windows não conseguiu proteger os dados. Tente novamente.',
   'PROTECTED_STORAGE_LIMIT': 'A fila de envio está cheia. Confira a conexão com a internet.',
@@ -68,6 +70,8 @@ export const COLLECTOR_CODES: Record<string, string> = {
   CLOCK_OUT_OF_SYNC: 'O relógio do Windows está diferente do horário do Ecossistema. Sincronize data e hora do PC.',
   ACCESS_UNAVAILABLE: 'Sem conexão com o Ecossistema. O Coletor tenta de novo sozinho.',
   NO_CLASSES_IN_SHIFT: 'Nenhuma turma deste turno para coletar.',
+  'year-closed': 'O ano letivo ainda não começou no Centro de Administração.',
+  SOURCE_OTHER_YEAR: 'O Smecel ainda mostra outro ano letivo. O Coletor tenta de novo no próximo horário.',
   unavailable: 'O Ecossistema respondeu de um jeito inesperado. A coleta tenta de novo no próximo horário; se continuar, veja Registros.',
   paused: 'A coleta foi pausada para a escola.',
 };

@@ -1,7 +1,6 @@
 """What every run of the Coletor stands on: the answers of the Ecossistema, this computer's concession,
 its state shown to the window, the pauses and the end of the program.
 """
-from datetime import date
 import copy
 import os
 import threading
@@ -11,10 +10,11 @@ import uuid
 from .device_provider import FrequencyError
 from .history import CollectorHistory
 from .institutional_access import AccessDenied
-from .limits import ACADEMIC_YEAR
+from .limits import FIRST_YEAR
 from .manual_session import SessionError, failure_reason
 from .protected_storage import ProtectedStorage, StorageError
-from .agenda import (QUIET_REFRESH_SECONDS, year_over, agendas, validate_schedule, validate_report_schedule, agenda_near, missed_new_slots)
+from .agenda import (QUIET_REFRESH_SECONDS, agendas, report_years, work_year, validate_schedule, validate_report_schedule, validate_years,
+                     agenda_near, missed_new_slots)
 from .diary import (label, stamp)
 
 SAFE_CODES = {'invalid-request', 'not-authorized', 'unavailable', 'revision-conflict', 'lease-busy',
@@ -23,7 +23,7 @@ SAFE_CODES = {'invalid-request', 'not-authorized', 'unavailable', 'revision-conf
               'PROTECTED_STORAGE_UNAVAILABLE', 'PROTECTED_STORAGE_LIMIT', 'QUEUE_REQUEST_CONFLICT',
               'ACCESS_REQUIRED', 'ACCESS_UNAVAILABLE', 'CANCELLED', 'SOURCE_LOGIN_FAILED',
               'CLASS_RECONCILIATION_REQUIRED', 'SOURCE_LIST_FILTERED', 'CENTER_CLASSES_REQUIRED', 'CLOCK_OUT_OF_SYNC',
-              'PENDING_BATCHES', 'SOURCE_READ_FAILED', 'payload-required'}
+              'PENDING_BATCHES', 'SOURCE_READ_FAILED', 'SOURCE_OTHER_YEAR', 'payload-required', 'year-closed'}
 # Problems an operator must see even with the window hidden in the tray.
 ALERT_CODES = {'SOURCE_LOGIN_REQUIRED', 'SOURCE_LOGIN_FAILED', 'CLASS_RECONCILIATION_REQUIRED', 'SOURCE_LIST_FILTERED',
                'CENTER_CLASSES_REQUIRED', 'NO_SELECTED_CLASSES', 'SOURCE_CLASS_UNAVAILABLE', 'lease-fenced',
@@ -36,8 +36,9 @@ LEASE_SECONDS = 300
 CHECK_SECONDS = 30
 # Routine waits are not failures: a reserve computer or a school pause.
 # NO_CLASSES_IN_SHIFT: a slot of a shift this school (or this PC's choice) has
-# no linked class for. Nothing to do, and nothing wrong.
-QUIET_CODES = {'lease-busy', 'paused', 'CANCELLED', 'NO_CLASSES_IN_SHIFT'}
+# no linked class for. Nothing to do, and nothing wrong. year-closed: the school removed the year, or
+# its classes did not begin; the next check asks which one is.
+QUIET_CODES = {'lease-busy', 'paused', 'CANCELLED', 'NO_CLASSES_IN_SHIFT', 'year-closed'}
 # A network or Ecossistema blip (a PC waking up, Wi-Fi dropping) heals by itself
 # at the next 30 s check; it reaches the history only if it lasts this long.
 TRANSIENT_CODES = {'ACCESS_UNAVAILABLE', 'unavailable'}
@@ -73,6 +74,8 @@ class RuntimeCore:
         self._state, self._code = 'connect', None
         self._transient = None  # (code, first seen, already in history)
         self._status, self._lease, self._class, self._last_receipt = None, None, None, None
+        self._year = FIRST_YEAR  # The year the frequency works in (_current).
+        self._student_reports = {}  # year: what the Ecossistema did with its last student list.
         self._progress = {'completed': 0, 'total': 0, 'classLabel': None}
         # From the start of a run until its classes are known (Smecel login, class list, lease): the
         # window shows the progress bar at once, not after the login (owner request 29/10/2026).
@@ -125,8 +128,8 @@ class RuntimeCore:
             finally: self._bracket.active = False
         return self._access.run(bracketed)
 
-    def _mutation(self, operation, **fields):
-        payload = {'operation': operation, 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()), **fields}
+    def _mutation(self, operation, year, **fields):
+        payload = {'operation': operation, 'academicYear': year, 'requestId': str(uuid.uuid4()), **fields}
         reply = self._committed(self._request(payload), payload)
         if operation in {'save-settings', 'save-report-settings'} and reply.get('settingsRevision') != fields['expectedRevision'] + 1:
             raise FrequencyError('unavailable')
@@ -141,12 +144,33 @@ class RuntimeCore:
             return self._request(payload)
         return light(lambda: self._provider.frequency_request(payload))
 
-    def _fresh(self):
+    def _current(self):
+        """The status of the year the frequency works in, asked again when the Ecossistema says that is
+        another one. Only what begins asks here: a run never changes year halfway."""
+        try: status = self._fresh()
+        except FrequencyError as error:
+            if error.code != 'year-closed' or self._year == FIRST_YEAR: raise
+            self._work_in(FIRST_YEAR)  # The school removed the year.
+            status = self._fresh()
+        if work_year(status) == self._year: return status
+        self._work_in(work_year(status))
+        return self._fresh()
+
+    def _work_in(self, year):
+        with self._lock:
+            self._year, self._lease, self._schedule_read_at = year, None, None
+            # A notice left by the other year's classes says nothing of this one's.
+            if self._state == 'error': self._state, self._code = 'reserve', None
+
+    def _fresh(self, year=None):
+        """The Ecossistema's status now, of the year the frequency works in or of the one given: a
+        student list's, which is not what the window and the agenda follow."""
+        year = self._year if year is None else year
         # A server timestamp is generated after the local request begins. Using
         # this earlier local bound never overstates an existing lease deadline.
         requested_at = self._clock()
-        value = self._status_request({'operation': 'status', 'academicYear': ACADEMIC_YEAR})
-        try: received_at = self._checked_status(value, requested_at)
+        value = self._status_request({'operation': 'status', 'academicYear': year})
+        try: received_at = self._checked_status(value, requested_at, year)
         except (KeyError, ValueError, TypeError): raise FrequencyError('unavailable') from None
         # Internal-only metadata; never exposed through the desktop bridge.
         value['_request_started_at'] = requested_at
@@ -155,14 +179,16 @@ class RuntimeCore:
         # erased or used as if it belonged to the new one.
         self._bind_storage()
         with self._lock:
+            self._school_paused = value['settings']['paused']  # Of the year being read: each has its own.
+            self._student_reports[year] = value.get('studentReport')
+            if year != self._year: return value
             self._pending_slots |= missed_new_slots(self._status, self._status_at, value, received_at)
             self._status = value
             self._status_at = received_at
-            self._school_paused = value['settings']['paused']
             if self._state == 'paused' and self._active and not self._paused and not self._school_paused:
                 self._state, self._code = 'reserve', None
             # A run's own status checks keep the report's agenda current for a time that comes meanwhile.
-            self._last_report_schedule = agendas(value, received_at)[1]
+            self._last_report_schedule = agendas(value)[1]
             # The Ecossistema answered: a "no connection" notice left by an earlier attempt (the
             # computer woke up before its network) no longer holds until the next scheduled time.
             if self._code == 'ACCESS_UNAVAILABLE' and self._state == 'reserve':
@@ -180,10 +206,10 @@ class RuntimeCore:
             self._check_unanswered = False
         return value
 
-    def _checked_status(self, value, requested_at):
+    def _checked_status(self, value, requested_at, year):
         """Checks a status answer of the Ecossistema and returns when it arrived (local clock).
         A malformed answer raises KeyError, ValueError or TypeError."""
-        if (value['contractVersion'] != 2 or value['state'] != 'ready' or value['academicYear'] != ACADEMIC_YEAR
+        if (value['contractVersion'] != 2 or value['state'] != 'ready' or value['academicYear'] != year
                 or not isinstance(value['classes'], list) or not isinstance(value['settings'], dict)):
             raise ValueError()
         server_time = stamp(value['serverTime'])
@@ -199,7 +225,7 @@ class RuntimeCore:
         if settings['schedule'] is not None: validate_schedule(settings['schedule'])
         # A server before the automatic report has no reportSchedule: no report agenda.
         if settings.get('reportSchedule') is not None: validate_report_schedule(settings['reportSchedule'])
-        if value.get('lastSchoolDay') is not None: date.fromisoformat(value['lastSchoolDay'])
+        validate_years(value)
         for c in value['classes']:
             if (type(c['classId']) is not int or c['classId'] < 1 or type(c['revision']) is not int
                     or c['revision'] < 0 or not label(c['sourceClassLabel'])): raise ValueError()
@@ -218,7 +244,7 @@ class RuntimeCore:
             if lease and (self._lease is None or self._lease['deadline'] <= self._clock()): raise FrequencyError('lease-fenced')
 
     def activate(self):
-        status = self._fresh()
+        status = self._current()
         self._storage.bind(*self._provider.storage_binding())
         remembered = self._storage.enable()
         ready = getattr(self._source, 'ready', None)
@@ -260,14 +286,14 @@ class RuntimeCore:
                        or self._standby is not None or self._report_pending is not None)
         if status is None or answered is None or waiting or self._operation.locked(): return False
         if not 0 <= now - answered < QUIET_REFRESH_SECONDS: return False
-        try: return not agenda_near(*agendas(status, now), now)
+        try: return not agenda_near(*agendas(status), now)
         except (KeyError, TypeError, ValueError): return False  # ZoneInfoNotFoundError is a KeyError.
 
     @staticmethod
     def _state_for(code):
         # No network for a moment is a wait, not a fault: the collector retries
         # by itself, so every consumer (tray, window, fox, snapshot) sees 'reserve'.
-        if code in {'lease-busy', 'NO_CLASSES_IN_SHIFT', 'ACCESS_UNAVAILABLE'}: return 'reserve'
+        if code in {'lease-busy', 'NO_CLASSES_IN_SHIFT', 'ACCESS_UNAVAILABLE', 'year-closed', 'SOURCE_OTHER_YEAR'}: return 'reserve'
         if code in {'SOURCE_LOGIN_REQUIRED', 'SOURCE_LOGIN_FAILED'}: return 'login-required'
         if code in {'paused', 'CANCELLED'}: return 'paused'
         return 'error'
@@ -280,6 +306,8 @@ class RuntimeCore:
             # A diary that failed after the list was validated is a read
             # problem, retried at the next time; anything else asks for login.
             code = str(error) if str(error) in {'SOURCE_LOGIN_FAILED', 'SOURCE_READ_FAILED'} else 'SOURCE_LOGIN_REQUIRED'
+            # The Smecel turns to a new year when it does: until then its pages are waited for.
+            if failure_reason(error) == 'other-year': code = 'SOURCE_OTHER_YEAR'
         return code if code in SAFE_CODES else 'unavailable'
 
     def _trace(self, error):
@@ -329,9 +357,10 @@ class RuntimeCore:
 
     def public_status(self):
         count = getattr(self._source, 'saved_class_count', None)
-        try: selected = count() if count else None
+        try: selected = count(self._year) if count else None
         except Exception: selected = None
         with self._lock:
+            lists = report_years(self._status) if self._status else None
             return {'selectedClasses': selected, 'classesMode': 'all' if selected is None and count else 'chosen',
                     'state': self._state, 'code': self._code, 'active': self._active, 'localPaused': self._paused,
                     'persistent': self._storage.persistent, 'progress': dict(self._progress),
@@ -339,10 +368,12 @@ class RuntimeCore:
                     'credential': self._storage.credential_status(),
                     'lastReceipt': self._last_receipt,
                     'report': dict(self._report, paused=self._report_paused),
-                    # What the Ecossistema did with the last report (no student names reach a device).
-                    'studentReport': copy.deepcopy(self._status.get('studentReport')) if self._status else None,
-                    # After the school year only its button starts the frequency: the window says so.
-                    'yearOver': bool(self._status) and year_over(self._status, self._clock()),
+                    # The years whose student list is read now, and what the Ecossistema did with the
+                    # last report of the newest one (no student names reach a device).
+                    'reportYears': lists,
+                    'studentReport': copy.deepcopy(self._student_reports.get(max(lists or [self._year]))),
+                    # The year of the frequency; after it only the button starts it: the window says so.
+                    'year': self._year, 'yearOver': bool(self._status) and self._status.get('reading') == 'button',
                     # Status shown locally contains operational settings only.
                     'settings': copy.deepcopy(self._status['settings']) if self._status else None}
 
@@ -355,7 +386,7 @@ class RuntimeCore:
         # window's own poll then repeated the same question a moment later. force: after a change
         # this computer made, whose result the window shows at once.
         with self._lock: answered = self._status_at
-        if force or answered is None or not 0 <= self._clock() - answered < CHECK_SECONDS: self._fresh()
+        if force or answered is None or not 0 <= self._clock() - answered < CHECK_SECONDS: self._current()
         return self.public_status()
 
     def _bind_storage(self):
@@ -395,8 +426,9 @@ class RuntimeCore:
         return self._storage.load_credential()
 
     def _acquire(self, status, force=False):
+        year = status['academicYear']  # The concession is of a year, like all it is used for.
         if status['settings']['paused']: raise FrequencyError('paused')
-        if not force and self._lease and self._lease['deadline'] > self._clock(): return
+        if not force and self._lease and self._lease['academicYear'] == year and self._lease['deadline'] > self._clock(): return
         existing = status.get('lease')
         if not force and existing is not None:
             device_id, _ = self._provider.storage_binding()
@@ -404,11 +436,11 @@ class RuntimeCore:
             deadline = status['_request_started_at'] + remaining - 2
             if existing.get('deviceId') == device_id and type(existing.get('fencingToken')) is int and deadline > self._clock():
                 with self._lock:
-                    self._lease = {**existing, 'deadline': deadline}
+                    self._lease = {**existing, 'academicYear': year, 'deadline': deadline}
                 return
         # The server's maximum: a slow network (several seconds per request) must
         # not let one class outlive its concession and fence the whole run.
-        request = {'operation': 'lease', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()), 'durationSeconds': LEASE_SECONDS}
+        request = {'operation': 'lease', 'academicYear': year, 'requestId': str(uuid.uuid4()), 'durationSeconds': LEASE_SECONDS}
         with self._lease_gate:
             requested_at = self._clock()
             reply = self._committed(self._request(request), request)
@@ -421,13 +453,13 @@ class RuntimeCore:
         deadline = requested_at + LEASE_SECONDS - 2
         if deadline <= self._clock(): raise FrequencyError('lease-fenced')
         with self._lock:
-            self._lease = {**reply, 'deadline': deadline}
-            self._show_lease_taken()
+            self._lease = {**reply, 'academicYear': year, 'deadline': deadline}
+            if year == self._year: self._show_lease_taken()  # The state shown is the frequency's.
 
     def _show_lease_taken(self):
         """The state shown once a new concession is held. Called with self._lock held."""
         if self._source_blocked: self._state, self._code = 'login-required', 'SOURCE_LOGIN_REQUIRED'
-        elif self._code not in {None, 'lease-busy', 'unavailable', 'CANCELLED', 'paused'}: self._state = 'error'
+        elif self._code is not None and self._code not in QUIET_CODES | {'unavailable', 'SOURCE_OTHER_YEAR'}: self._state = 'error'
         # Each class renews the lease: a run in progress stays 'collecting', so the window keeps
         # its progress bar and the heartbeat reports the run (21/10/2026: it showed 'ready').
         elif self._state == 'collecting': self._code = None
@@ -438,7 +470,7 @@ class RuntimeCore:
         # never authorization to collect: operational_catalog revalidates it
         # against the live Smecel class list before any source capture.
         check = getattr(self._source, 'has_saved_class_selection', None)
-        return check() if check is not None else True
+        return check(self._year) if check is not None else True
 
     def _release_if_ineligible(self, status=None):
         """Yield an owned school lease on a known local blocker or empty agenda.
@@ -451,7 +483,7 @@ class RuntimeCore:
             if status is None: status = self._fresh()
             lease = status.get('lease')
             if lease is not None and lease.get('deviceId') == self._provider.storage_binding()[0]:
-                self._mutation('release', fencingToken=lease['fencingToken'], code='NOT_READY')
+                self._mutation('release', status['academicYear'], fencingToken=lease['fencingToken'], code='NOT_READY')
         except Exception:
             pass  # Safe fallback is expiry; never mask the actionable blocker.
         finally:
@@ -470,11 +502,11 @@ class RuntimeCore:
                 # The run gave its concession back while this heartbeat asked the status (a failed
                 # run): nothing to report, and nothing of the run to cancel.
                 if self._lease is None: raise FrequencyError('lease-fenced')
-                fencing = self._lease['fencingToken']
+                fencing, year = self._lease['fencingToken'], self._lease['academicYear']
                 state = self._heartbeat_state()
                 class_id = self._class
                 code = self._code.replace('-', '_').upper() if self._code and state in {'error', 'login-required'} else None
-            request = {'operation': 'heartbeat', 'academicYear': ACADEMIC_YEAR, 'requestId': str(uuid.uuid4()),
+            request = {'operation': 'heartbeat', 'academicYear': year, 'requestId': str(uuid.uuid4()),
                        'fencingToken': fencing, 'status': state, 'classId': class_id, 'code': code}
             reply = self._committed(self._request(request), request)
         if reply.get('fencingToken') != fencing or reply.get('expiresAt') is None: raise FrequencyError('lease-fenced')
@@ -530,13 +562,15 @@ class RuntimeCore:
             try: self._source.close()
             except Exception: pass
 
-    def _hold_lease(self, epoch):
+    def _hold_lease(self, epoch, year=None):
         """Before a send that is not a class's diary (the grid, the incidents, the report): the
-        school not paused and this computer's concession still live, taken again when it lapsed."""
+        school not paused and this computer's concession still live, taken again when it lapsed.
+        `year`: a student list's; without it, the one the frequency works in."""
         def lease():
-            fresh = self._fresh()
+            fresh = self._fresh(year)
             if fresh['settings']['paused']: raise FrequencyError('paused')
-            if self._lease is None or self._lease['deadline'] <= self._clock(): self._acquire(fresh, force=True)
+            if (self._lease is None or self._lease['academicYear'] != fresh['academicYear']
+                    or self._lease['deadline'] <= self._clock()): self._acquire(fresh, force=True)
             self._check(epoch)
         self._verified(lease)
 
@@ -603,7 +637,7 @@ class RuntimeCore:
     def save_settings(self, expected_revision, schedule):
         validate_schedule(schedule)
         if type(expected_revision) is not int or expected_revision < 0: raise FrequencyError('invalid-request')
-        self._mutation('save-settings', expectedRevision=expected_revision, schedule=schedule)
+        self._mutation('save-settings', self._year, expectedRevision=expected_revision, schedule=schedule)
         return self.refresh(force=True)
 
     def source_ready(self):
@@ -647,7 +681,7 @@ class RuntimeCore:
             if school_pause: self._school_paused = True
             if purge:
                 self._active = False
-                self._status, self._last_receipt = None, None
+                self._status, self._last_receipt, self._student_reports = None, None, {}
                 self._progress = {'completed': 0, 'total': 0, 'classLabel': None}
                 self._fired.clear()
         # Cooperative EOF / Job Object interrupts an in-flight source capture. A browser Windows does
@@ -665,7 +699,7 @@ class RuntimeCore:
         Ecossistema's to forget: releasing it was refused and listed as a failure (16/11/2026, each
         time the installer closed the Coletor more than five minutes after a run)."""
         if lease is None or lease['deadline'] <= self._clock(): return
-        try: self._mutation('release', fencingToken=lease['fencingToken'], code=code)
+        try: self._mutation('release', lease['academicYear'], fencingToken=lease['fencingToken'], code=code)
         except Exception: pass
 
     def update_allowed(self, now=None, *, collecting=False):
@@ -683,7 +717,7 @@ class RuntimeCore:
         if busy or self._operation.locked(): return False
         if status is None: return not collecting
         try:
-            return not agenda_near(*agendas(status, now), now, UPDATE_LEAD_SECONDS, UPDATE_TAIL_SECONDS)
+            return not agenda_near(*agendas(status), now, UPDATE_LEAD_SECONDS, UPDATE_TAIL_SECONDS)
         except (KeyError, TypeError, ValueError): return False  # ZoneInfoNotFoundError is a KeyError.
 
     def idle(self):

@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import Mock
 from datetime import datetime, timezone
 
-from coletor.device_provider import DeviceProvider, KEEP_SECONDS, OfficialTransport, PREFIX, compact, thumbprint
+from coletor.device_provider import DeviceProvider, FrequencyError, KEEP_SECONDS, OfficialTransport, PREFIX, compact, thumbprint
 from coletor.institutional_access import AccessDenied, OnlineResponse, OFFICIAL_ORIGIN, validate_authorization
 from coletor.windows_device_key import WindowsDeviceKey, TPM_PROVIDER, SOFTWARE_PROVIDER, DeviceKeyError
 from test_windows_device_key import FakeCrypto
@@ -105,7 +105,9 @@ class DeviceProviderTests(unittest.TestCase):
                 return OnlineResponse(200, OFFICIAL_ORIGIN+path, compact(body))
             if path == PREFIX+'frequency':
                 captured['payload'] = value['payload']
-                return OnlineResponse(200, OFFICIAL_ORIGIN+path, compact({'contractVersion': 2, 'state': 'ready'}))
+                refused = value['payload']['academicYear'] != 2026
+                return OnlineResponse(409 if refused else 200, OFFICIAL_ORIGIN+path,
+                                      compact({'contractVersion': 2, 'state': 'year-closed' if refused else 'ready'}))
             return request(method, path, value)
         self.transport.request = frequency
         payload = {'operation': 'status', 'academicYear': 2026, 'synthetic': 'ação'}
@@ -119,6 +121,9 @@ class DeviceProviderTests(unittest.TestCase):
         self.assertIn(('sign', digest), self.crypto.calls)
         self.assertEqual(captured['payload'], payload)
         self.assertNotIn('requestHash', (self.root/'device.json').read_text())
+        # A refusal reaches the program by its own name: the wait for a year is no strange answer.
+        with self.assertRaises(FrequencyError) as closed: self.provider.frequency_request({**payload, 'academicYear': 2027})
+        self.assertEqual(closed.exception.code, 'year-closed')
 
     def test_new_server_challenge_does_not_depend_on_windows_wall_clock(self):
         # Server proves nonce lifetime in the database. An unsynchronised PC

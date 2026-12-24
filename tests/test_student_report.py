@@ -1,6 +1,6 @@
 """The Smecel "Relatório de alunos" (owner decision 29/10/2026): reader and its own run, synthetic data."""
 import base64
-from datetime import datetime, timedelta
+from datetime import datetime
 import io
 import json
 from pathlib import Path
@@ -131,6 +131,7 @@ class ReaderTests(unittest.TestCase):
             rows_from_workbook(workbook)
         with self.assertRaises(ValueError):
             rows_from_workbook(b'not a zip')
+        self.assertEqual(rows_from_workbook(xlsx([])), [])  # A year with nobody enrolled yet.
 
     def test_the_export_asks_only_the_listed_fields_every_situation_curricular_classes(self):
         query = export_query()
@@ -283,7 +284,7 @@ class ReportProvider(Provider):
         else:
             if payload['fencingToken'] != self.fence: raise FrequencyError('lease-fenced')
             outcome = self.outcomes.pop(0) if self.outcomes else 'applied'
-            if outcome != 'preparing': self.held = report_hash(payload['rows'])
+            self.held = report_hash(payload['rows'])
             result.update(changed=True, outcome=outcome, rows=len(payload['rows']), linked=1, pending=1, differences=1, invalid=1)
         self.results[payload['requestId']] = result
         return result
@@ -340,8 +341,8 @@ class ReportRunTests(unittest.TestCase):
         sent = self.sent('student-report-collect')[0]['rows'][0]['profile']
         self.assertEqual(sent, PROFILE_SENT)
         personal = {str(value) for value in PROFILE_SENT.values() if isinstance(value, str)} | {'ALUNA SINTETICA', 'MAE SINTETICA'}
-        self.assertEqual(self.storage.load_copy('student-report'),
-                         {'contentHash': report_hash(self.rows), 'sentOn': self.storage.load_copy('student-report')['sentOn']})
+        self.assertEqual(self.storage.load_copy('student-report-2026'),
+                         {'contentHash': report_hash(self.rows), 'sentOn': self.storage.load_copy('student-report-2026')['sentOn']})
         # Without what changes from run to run (a random id, a duration): '120', the synthetic house
         # number, turned up inside a requestId once in a few hundred runs (17/11/2026).
         steady = lambda items, *drop: [{k: v for k, v in item.items() if k not in drop} for item in items]
@@ -367,14 +368,6 @@ class ReportRunTests(unittest.TestCase):
         self.runtime.collect_report()
         self.assertEqual(len(self.sent('student-report-collect')), 2)
         self.assertEqual(self.sent('student-report-unchanged'), [])
-
-    def test_credentials_in_parts_send_the_same_report_again_until_applied(self):
-        self.provider.outcomes = ['preparing', 'preparing', 'applied']
-        self.runtime.collect_report()
-        full = self.sent('student-report-collect')
-        self.assertEqual(len(full), 3)
-        self.assertEqual(len({r['requestId'] for r in full}), 3)
-        self.assertEqual({str(r['rows']) for r in full}, {str(self.rows)})
 
     def test_a_report_left_for_review_is_noted(self):
         self.provider.outcomes = ['review']
@@ -454,8 +447,7 @@ class ReportRunTests(unittest.TestCase):
         # only by the button; the report goes on by its agenda, sending only what changed.
         weekday = self.at('08:00')
         self.provider.agenda = {'timezone': 'America/Bahia', 'enabled': True, 'every': 30, 'from': '08:00', 'to': '09:00', 'weekdays': [weekday]}
-        today = datetime.fromtimestamp(self.provider.now, ZoneInfo('America/Bahia')).date()
-        self.provider.last_school_day = (today - timedelta(days=1)).isoformat()
+        self.provider.reading = 'button'
         started = threading.Event()
         self.runtime.collect_report = lambda _claimed=False: started.set()
         self.runtime.tick()

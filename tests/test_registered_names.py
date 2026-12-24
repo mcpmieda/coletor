@@ -20,7 +20,7 @@ class RegisteredNamesTests(unittest.TestCase):
     def test_every_local_copy_the_code_keeps_has_an_accepted_name(self):
         kept = set(re.findall(r"_(?:save|load)_copy\('([a-z-]+)'", SOURCES))
         self.assertGreater(len(kept), 3)
-        # A class's copy carries its Smecel id after the dash.
+        # A class's copy carries its Smecel id after the dash, and a student list's its year.
         refused = {name for name in kept if not COPY_PURPOSE.fullmatch(COPY_PREFIX + name + ('1' if name.endswith('-') else ''))}
         self.assertEqual(refused, set())
 

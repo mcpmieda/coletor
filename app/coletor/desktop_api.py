@@ -6,7 +6,6 @@ from .institutional_access import InstitutionalAccess, AccessDenied
 from .device_provider import DeviceProvider
 from .frequency_runtime import FrequencyRuntime
 from .history import RECENT_ENTRIES
-from .limits import ACADEMIC_YEAR
 from .protected_storage import StorageError
 from .resume_store import ResumeStore, report_pause_store
 from functools import wraps
@@ -22,7 +21,7 @@ ALERTS = {
     'SOURCE_LOGIN_FAILED': ('Smecel recusou o acesso', 'Confira o e-mail e a senha do Smecel salvos no Coletor.'),
     'CLASS_RECONCILIATION_REQUIRED': ('Turma sem ligação no Centro', 'Há turma do Smecel que o Centro não reconheceu. Confira a Importação.'),
     'SOURCE_LIST_FILTERED': ('Lista de turmas incompleta', 'O Smecel mostrou a lista filtrada; só as turmas visíveis foram enviadas.'),
-    'CENTER_CLASSES_REQUIRED': ('Turmas ainda não importadas', 'Importe a Relação e o Relatório no Centro de Administração.'),
+    'CENTER_CLASSES_REQUIRED': ('Turmas ainda não importadas', 'Importe a lista de alunos no Centro de Administração.'),
     'NO_SELECTED_CLASSES': ('Nenhuma turma escolhida', 'Abra o Coletor, entre no Smecel e marque as turmas.'),
     'SOURCE_CLASS_UNAVAILABLE': ('Turma fora da lista do Smecel', 'Uma turma escolhida não apareceu na lista do Smecel.'),
     'lease-fenced': ('Coleta interrompida', 'A coleta parou no meio. A próxima continua sozinha.'),
@@ -202,7 +201,7 @@ class DesktopApi:
 
     # ---- Instant opening: a non-secret summary of the last verified status.
     _SNAPSHOT_FIELDS = ('state', 'code', 'active', 'localPaused', 'persistent', 'credential', 'selectedClasses',
-                        'classesMode', 'settings', 'lastReceipt', 'studentReport')
+                        'classesMode', 'settings', 'lastReceipt', 'studentReport', 'year', 'yearOver', 'reportYears')
 
     def _snapshot_path(self):
         return self._settings._directory / 'ui-snapshot.json'
@@ -471,7 +470,8 @@ class DesktopApi:
         saved = self._manual_session._selections.read()
         # year: the school year this Coletor collects, the one the dialog proposes (the classes
         # chosen for any other year are never used by the collection).
-        return {"year": ACADEMIC_YEAR, "last_year": saved["selection"]["scope"]["year"] if saved["selection"] else None,
+        return {"year": self._collector.public_status()["year"],
+                "last_year": saved["selection"]["scope"]["year"] if saved["selection"] else None,
                 "revalidation_required": True, "notice": saved["notice"]}
 
     def discover_manual_classes(self, generation, confirmed):

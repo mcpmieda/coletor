@@ -15,6 +15,13 @@ CONTEXT_KEY = "school-display:" + hashlib.sha256((ORGANIZATION + "\n" + SCHOOL).
 CONTEXT_JS = (f"context_organization:text.includes({json.dumps(ORGANIZATION, ensure_ascii=False)}),"
               f"context_school:text.includes({json.dumps(SCHOOL, ensure_ascii=False)})")
 
+
+class OtherYear(ValueError):
+    """A page of the school that the Smecel shows of another year than the one asked: it turns to a
+    new year when it does, and until then the page is waited for."""
+    reason = "other-year"
+
+
 CATALOG_JS = """() => {
   const norm=s=>(s||'').normalize('NFC').replace(/\\s+/g,' ').trim();
   const text=norm(document.body.innerText);
@@ -98,9 +105,11 @@ def catalog_from_observation(value, year):
             or value.get("recognized_table") is not True or value.get("search_present") is not True
             or value.get("columns_recognized") is not True
             or value.get("context_organization") is not True or value.get("context_school") is not True
-            or value.get("year_controls") != [f"ANO LETIVO: {year}"]
-            or not value.get("title_years") or set(value["title_years"]) != {year}):
-        raise ValueError("A lista não corresponde ao ano e ao contexto da escola reconhecidos. Confira a página no Smecel.")
+            or len(set(value.get("title_years") or ())) != 1
+            or value.get("year_controls") != [f"ANO LETIVO: {value['title_years'][0]}"]):
+        raise ValueError("A lista não corresponde ao contexto da escola reconhecido. Confira a página no Smecel.")
+    if value["title_years"][0] != year:
+        raise OtherYear("A lista é de outro ano letivo. Confira a página no Smecel.")
     rows = value.get("rows")
     if type(rows) is not list or not 1 <= len(rows) <= MAX_CLASSES:
         raise ValueError("A lista está vazia ou fora do limite. Nenhuma seleção salva foi apagada.")

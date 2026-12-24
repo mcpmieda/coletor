@@ -48,12 +48,12 @@ class GridSource(Source):
         self.grids = {'13331': {'title': 'TURMA SINTÉTICA A', 'lessons': copy.deepcopy(LESSONS)},
                       '55555': {'title': 'TURMA SEM CENTRO', 'lessons': copy.deepcopy(LESSONS)}}
 
-    def operational_catalog(self, storage):
-        value = super().operational_catalog(storage)
-        value['catalog']['classes'].append({'class_id': '55555', 'name': 'TURMA SEM CENTRO', 'shift': 'matutino'})
+    def operational_catalog(self, storage, year):
+        value = super().operational_catalog(storage, year)
+        value['catalog']['classes'].append({'class_id': '55555', 'year': 2026, 'name': 'TURMA SEM CENTRO', 'shift': 'matutino'})
         return value
 
-    def operational_schedule(self):
+    def operational_schedule(self, year):
         self.grid_reads += 1
         if self.fail: raise SessionError('SOURCE_READ_FAILED')
         return copy.deepcopy(self.grids)
@@ -142,13 +142,13 @@ class ScheduleDeliveryTests(unittest.TestCase):
         self.assertEqual(self.history('schedule-sent')[0]['sent'], 0)  # The server already had it.
 
     def test_a_school_pause_found_before_sending_stops_the_run(self):
-        self.source.operational_schedule = lambda: (setattr(self.provider, 'paused', True), self.source.grids)[1]
+        self.source.operational_schedule = lambda year: (setattr(self.provider, 'paused', True), self.source.grids)[1]
         self.runtime.collect()
         self.assertEqual([r for r in self.provider.requests if r['operation'] == 'schedule-collect'], [])
         self.assertFalse(self.history('schedule-sent'))
 
     def test_lost_access_while_reading_the_grid_stops_the_run(self):
-        self.source.operational_schedule = lambda: (setattr(self.access, 'denied', True), self.source.grids)[1]
+        self.source.operational_schedule = lambda year: (setattr(self.access, 'denied', True), self.source.grids)[1]
         self.assertNotEqual(self.runtime.collect()['state'], 'ready')
         self.assertEqual([r for r in self.provider.requests if r['operation'] == 'schedule-collect'], [])
         self.assertFalse([e for e in self.history('failure') if e.get('label') == 'Grade de horários'])

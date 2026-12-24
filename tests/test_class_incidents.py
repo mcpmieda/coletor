@@ -2,6 +2,7 @@
 import copy
 import unittest
 
+from coletor.class_catalog import OtherYear
 from coletor.class_incidents import incidents_from_observation
 
 YEAR = 2026
@@ -89,6 +90,19 @@ class IncidentsTests(unittest.TestCase):
             change(value)
             with self.assertRaises(ValueError):
                 incidents_from_observation(value, YEAR)
+
+    def test_the_list_of_another_year_is_waited_for_and_an_unknown_one_refused(self):
+        for shown, refusal in (('2025', OtherYear), (None, ValueError), ('todos', ValueError)):
+            value = {**observation(), 'year_selected': shown}
+            with self.subTest(shown), self.assertRaises(refusal) as refused:
+                incidents_from_observation(value, YEAR)
+            self.assertIs(isinstance(refused.exception, OtherYear), refusal is OtherYear)
+
+    def test_a_list_with_no_student_is_never_a_complete_reading(self):
+        # Complete, it would make the Ecossistema take every incident of the year as removed.
+        value = {**observation(), 'total': 0, 'rows': [], 'students': {}}
+        self.assertEqual(incidents_from_observation(value, YEAR), {'none': True, 'complete': False, 'students': [], 'notices': []})
+        self.assertNotIn('none', incidents_from_observation(observation(), YEAR))
 
     def test_a_leave_shown_as_31_12_1969_goes_blank_with_a_notice_naming_the_student(self):
         # 05/11/2026: "14/09/2026 até 31/12/1969" (the Smecel's empty date) stopped every incident.

@@ -19,7 +19,7 @@ class Scheduler:
             self._note_busy_slot()
             self._note_busy_report()
             return
-        try: status = self._fresh()
+        try: status = self._current()
         except Exception:
             # No answer in a collection time's own minute (a blip of the network or the Ecossistema):
             # the time waits and runs once the answer comes, the same day, instead of being lost
@@ -30,8 +30,9 @@ class Scheduler:
             raise
         if status['settings']['paused']:
             self.cancel(purge=False, school_pause=True)
+            self._report_tick(status)  # The pause is of its own year: another one's list goes on.
             return
-        schedule = self._last_schedule = agendas(status, self._clock())[0]
+        schedule = self._last_schedule = agendas(status)[0]
         if self._report_tick(status):
             self._note_busy_slot()  # A frequency time of this same minute: right after the report.
             return
@@ -214,7 +215,7 @@ class Scheduler:
     def _report_tick(self, status):
         """Starts the report when one of its times comes (or a time that found a run going on), unless
         a frequency slot is waiting too: the frequency goes first. True when the tick is spent."""
-        schedule = self._last_report_schedule = agendas(status, self._clock())[1]
+        schedule = self._last_report_schedule = agendas(status)[1]
         if not schedule or not schedule['enabled'] or self._source_blocked or self._report_paused:
             self._report_pending = None
             return False

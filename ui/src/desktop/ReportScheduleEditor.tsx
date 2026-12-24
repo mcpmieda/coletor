@@ -49,7 +49,7 @@ export default function ReportScheduleEditor({ status, history, onClose, onSaved
       <Modal.Header><Modal.Heading>Agenda do relatório de alunos</Modal.Heading>
         <p className="text-sm text-muted">Vale para todos os computadores da escola. Nunca roda junto da frequência.</p></Modal.Header>
       <Modal.Body className="flex flex-col gap-6 pb-2">
-        <SwitchRow label="Leituras automáticas" hint="Lê o relatório no Smecel e atualiza datas de matrícula e transferência." value={draft.enabled} onChange={enabled => set({ enabled })} />
+        <SwitchRow label="Leituras automáticas" hint="Lê a lista de alunos no Smecel e atualiza a Conciliação." value={draft.enabled} onChange={enabled => set({ enabled })} />
         <Section title="Repetição">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <NumberInput label="A cada (min)" value={draft.every} min={REPORT_MIN_EVERY} max={MAX_EVERY_MINUTES} step={5} onChange={every => set({ every })} />

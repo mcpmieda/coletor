@@ -1,16 +1,16 @@
 """Observed weekly-grid adapter (Smecel "Grade de horários", owner decision 22/10/2026).
 
-One page holds every class: a block per class with its title, its Smecel id in the links and a table
-of Monday to Friday by lesson position. Only the subject's full name is kept, exactly as the Smecel
-stores it ("LINGUA PORTUGUESA", no accent added); the teacher is never read; a free position
-("VAGA") is left out. Anything that does not match the recognized structure rejects the whole page.
+One page holds every class: a block per class with its title, its Smecel id in the links and, once the
+school made its grid, a table of Monday to Friday by lesson position. Only the subject's full name is
+kept, exactly as the Smecel stores it ("LINGUA PORTUGUESA", no accent added); the teacher is never
+read; a free position ("VAGA") is left out. Anything that does not match the recognized structure
+rejects the whole page.
 """
 import re
 from urllib.parse import parse_qsl, urlsplit
 
-from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL
+from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL, OtherYear
 from .class_selection import ORIGIN
-from .limits import ACADEMIC_YEAR
 
 GRADE_PATH = "/sistema/escola/grade.php"
 WEEKDAYS = ("SEGUNDA", "TERÇA", "QUARTA", "QUINTA", "SEXTA")
@@ -84,19 +84,24 @@ def _class_id(links):
     return next(iter(ids))
 
 
-def schedule_from_observation(value, year=ACADEMIC_YEAR):
-    """{class_id: {'title', 'lessons': [{'weekday' 1-5, 'slot' 1-6, 'subject'}]}} for every block."""
+def schedule_from_observation(value, year):
+    """{class_id: {'title', 'lessons': [{'weekday' 1-5, 'slot' 1-6, 'subject'}]}} for every class whose
+    grid was already made. The address says no year: the page itself does."""
     if (type(value) is not dict or not matches_grade(value.get("url")) or value.get("password_form")
             or value.get("context_organization") is not True or value.get("context_school") is not True
-            or value.get("years") != [year]):
-        raise ValueError(f"A grade não corresponde ao ano e à escola reconhecidos ({ORGANIZATION} / {SCHOOL}).")
+            or type(value.get("years")) is not list or len(value["years"]) != 1):
+        raise ValueError(f"A grade não corresponde à escola reconhecida ({ORGANIZATION} / {SCHOOL}).")
+    if value["years"][0] != year:
+        raise OtherYear("A grade é de outro ano letivo.")
     blocks = value.get("blocks")
     if type(blocks) is not list or not 1 <= len(blocks) <= MAX_BLOCKS:
         raise ValueError("A grade está vazia ou fora do limite.")
     grids = {}
     for block in blocks:
-        if type(block) is not dict or block.get("tables") != 1 or not isinstance(block.get("title"), str):
+        if type(block) is not dict or block.get("tables") not in (0, 1) or not isinstance(block.get("title"), str):
             raise ValueError("Um bloco da grade não corresponde à estrutura reconhecida.")
+        if block["tables"] == 0:  # In a new year the school makes the grids one class at a time.
+            continue
         class_id = _class_id(block.get("links") if type(block.get("links")) is list else [None])
         if class_id in grids:
             raise ValueError("Turma repetida na grade.")
