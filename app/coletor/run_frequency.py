@@ -61,7 +61,7 @@ class FrequencyRun:
             self._drain(epoch)
             # The grid (when due) and the incidents are steps of the run like the classes (owner request
             # 29/10/2026): they show in the progress bar and in the history.
-            schedule_due = self._schedule_due()
+            schedule_due = self._schedule_due(self._year)
             with self._lock:
                 self._state, self._code, self._preparing = 'collecting', None, False
                 self._progress = {'completed': 0, 'total': len(pairs) + 1 + schedule_due, 'classLabel': None}

@@ -46,26 +46,27 @@ class RunSteps:
         """What a frequency run reads after its classes, each a step of its own."""
         if schedule_due:  # Decided when the run began, with its count of steps.
             self._step(epoch, 'Horário', 'Grade de horários', 'schedule-sent',
-                       lambda: self._collect_schedule(epoch, catalog, status, school_zone(status['settings'])))
+                       lambda: self._collect_schedule(epoch, catalog['catalog']['classes'], status, school_zone(status['settings'])))
         self._step(epoch, 'Ocorrências', 'Ocorrências', 'incidents-sent', lambda: self._collect_incidents(epoch, catalog, status))
 
-    def _collect_schedule(self, epoch, catalog, status, zone):
-        """The school's weekly grid for the Portal's "Horário" (owner decision 22/10/2026).
+    def _collect_schedule(self, epoch, sources, status, zone):
+        """The school's weekly grid for the Portal's "Horário" (owner decision 22/10/2026), of the
+        year of `status`; `sources`: the Smecel's classes of that year.
 
         Read at most hourly, in the same verified session and under the same lease as the diaries.
         Sent only when a class's grid differs from the local copy, or once a day; the server keeps a
         version per change and only freshness otherwise. Each grid goes with the class's Smecel id
         (the frequency's), matched to the Centro through the class list like the diaries. A failure
         here never fails the frequency run: the grid is tried again at the next run."""
-        now, year = self._clock(), catalog['catalog']['scope']['year']
-        class_ids = {source['class_id'] for source in catalog['catalog']['classes']}
+        now, year = self._clock(), status['academicYear']
+        class_ids = {source['class_id'] for source in sources}
         def read():
             self._check(epoch, lease=False)
             return self._source.operational_schedule(class_ids)
         # Read and compare first; the lease is taken again only when there is something to send.
         grids = self._verified(read)
-        self._schedule_read_at = now
-        pairs, _ = self._pair_classes(catalog['catalog']['classes'], status['classes'], None)
+        self._schedule_read_at[year] = now
+        pairs, _ = self._pair_classes(sources, status['classes'], None)
         items = [{'classId': central['classId'], 'sourceClassId': source['class_id'],
                   'sourceClassLabel': source['name'], 'lessons': grids[source['class_id']]['lessons']}
                  for source, central in pairs if source['class_id'] in grids]
@@ -80,20 +81,21 @@ class RunSteps:
         version = hashlib.sha256(canonical_frequency({'academicYear': year, 'observedAt': observed,
                                                       'grids': hashes})).hexdigest()
         try:
-            self._hold_lease(epoch)
+            self._hold_lease(epoch, year)
             payload = {'operation': 'schedule-collect', 'academicYear': year, 'requestId': str(uuid.uuid4()),
                        'fencingToken': self._lease['fencingToken'], 'sourceVersion': SHA256_PREFIX + version,
                        'observedAt': observed, 'classes': items}
             reply = self._committed(self._request(payload), payload)
         except Exception:
-            self._schedule_read_at = None  # A grid that did not arrive is tried at the next run, not in an hour.
+            del self._schedule_read_at[year]  # A grid that did not arrive is tried at the next run, not in an hour.
             raise
         changed = [c for c in reply.get('classes') or [] if isinstance(c, dict) and c.get('changed') is True]
         self._save_copy('schedule', {'hashes': hashes, 'sentOn': today})
         self._history.record('schedule-sent', sent=len(changed))
 
-    def _schedule_due(self):
-        return self._schedule_read_at is None or self._clock() - self._schedule_read_at >= SCHEDULE_READ_SECONDS
+    def _schedule_due(self, year):
+        read_at = self._schedule_read_at.get(year)
+        return read_at is None or self._clock() - read_at >= SCHEDULE_READ_SECONDS
 
     def _collect_incidents(self, epoch, catalog, status):
         """The Smecel "Ocorrências" of the school year for the Portal (owner decision 29/10/2026).

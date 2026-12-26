@@ -55,6 +55,7 @@ class YearsProvider(base.Provider):
             if operation == 'student-report-collect': self.applied[year] = payload['rows']
             elif year not in self.applied: raise FrequencyError('payload-required')
             result.update(changed=operation == 'student-report-collect', outcome=self.outcomes.get(year, 'applied'), rows=1)
+        elif operation == 'schedule-collect': result.update(classes=[{'classId': c['classId'], 'changed': True} for c in payload['classes']])
         elif self.years[year][1] == 'closed': raise FrequencyError('year-closed')
         elif operation == 'collect':
             result.update(classId=payload['classId'], revision=1, receivedAt=base.stamp(self.now), resolvedRecords=1,
@@ -74,6 +75,7 @@ class YearsSource(base.Source):
     def __init__(self):
         super().__init__()
         self.catalogs, self.reports, self.on_report = [], [], {}
+        self.smecel_year, self.grids, self.grid_reads = 2026, {}, 0  # What grade.php shows.
 
     def operational_catalog(self, storage, year):
         self.catalogs.append(year)
@@ -87,6 +89,15 @@ class YearsSource(base.Source):
         value['snapshot'].update(year=year, class_id=class_id, records=[])
         value['snapshot']['students'][0]['original_class'] = name
         return value
+
+    def operational_year_classes(self, year):
+        source_id, _, name = CLASSES[year]
+        return [{'class_id': source_id, 'year': year, 'name': name, 'shift': 'matutino'}]
+
+    def operational_schedule(self, class_ids):
+        self.grid_reads += 1
+        if CLASSES[self.smecel_year][0] not in class_ids: raise SessionError('SOURCE_READ_FAILED', OtherYear.reason)
+        return self.grids
 
     def operational_student_report(self, year):
         self.reports.append(year)
@@ -224,12 +235,45 @@ class SchoolYearsTests(unittest.TestCase):
         self.assertEqual(self.storage.load_copy('student-report-2027')['contentHash'], report_hash(self.provider.applied[2027]))
         self.assertIsNone(self.storage.load_copy('student-report-2026'))
 
+    # ---- the grid of a year created whose classes did not begin
+
+    def test_the_grid_of_the_new_year_goes_with_its_list_before_the_classes_begin(self):
+        sent = lambda: [r for r in self.provider.requests if r['operation'] == 'schedule-collect']
+        steps = lambda: [(e['sent'], e['code']) for e in self.facts('schedule-sent')]
+        # The Smecel still shows 2026: a wait, said as such, and nothing goes.
+        self.assertIsNone(self.runtime.collect_report()['report']['code'])
+        self.assertEqual((sent(), steps(), self.facts('failure'), self.finished), ([], [(0, 'SOURCE_OTHER_YEAR')], [], [False]))
+        # It turned, and the school made no grid yet: nothing goes.
+        self.source.smecel_year = 2027
+        self.runtime.collect_report()
+        self.assertEqual((sent(), len(steps())), ([], 1))
+        # The first grid goes in the year's own concession; read at most once an hour.
+        lessons = [{'weekday': 1, 'slot': 1, 'subject': 'DISCIPLINA'}]
+        self.source.grids = {'14441': {'title': '6A', 'lessons': lessons}}
+        self.runtime.collect_report()
+        self.assertEqual(sent(), [])
+        self.provider.now += 3600
+        self.runtime.collect_report()
+        self.assertEqual([(r['academicYear'], r['classes'][0]['classId'], r['classes'][0]['lessons']) for r in sent()], [(2027, 20, lessons)])
+        # The same one again is only read; a changed one goes.
+        for subject, count in (('DISCIPLINA', 1), ('OUTRA', 2)):
+            self.source.grids = {'14441': {'title': '6A', 'lessons': [{**lessons[0], 'subject': subject}]}}
+            self.provider.now += 3600
+            self.runtime.collect_report()
+            self.assertEqual(len(sent()), count)
+        self.assertEqual((self.runtime.public_status()['year'], self.facts('failure', 'report-failed')), (2026, []))
+
+    def test_the_grid_of_a_year_read_by_the_frequency_does_not_go_with_the_list(self):
+        self.provider.years = {2026: [True, 'agenda']}
+        self.runtime.collect_report()
+        self.assertEqual((self.source.reports, self.source.grid_reads), ([2026], 0))
+
     # ---- the year the frequency works in
 
     def test_the_first_school_day_turns_the_frequency_to_the_new_year_by_itself(self):
         self.runtime._current()
         self.runtime._acquire(self.runtime._fresh())
-        self.runtime._schedule_read_at = self.provider.now
+        self.runtime._schedule_read_at[2026] = self.provider.now
         now = datetime.fromtimestamp(self.provider.now, ZoneInfo('America/Bahia'))
         self.provider.shared_schedule = base.schedule()
         for rule in self.provider.shared_schedule['rules']:

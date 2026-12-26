@@ -67,7 +67,9 @@ class ReportRun:
         if self._source_blocked: raise SessionError('SOURCE_LOGIN_REQUIRED')
         zone = ZoneInfo(school_zone(status['settings'], report=True))
         for year in years:
-            try: self._read_and_send_report(year, zone, epoch)
+            try:
+                fresh = self._read_and_send_report(year, zone, epoch)
+                self._read_new_year_grid(status, fresh, year, zone, epoch)
             except Exception as error:
                 failed = self._report_failed(error, epoch, year) or failed
                 if self._report['code'] in STOP_CODES: return failed
@@ -75,7 +77,8 @@ class ReportRun:
         return failed
 
     def _read_and_send_report(self, year, zone, epoch):
-        """One year's list, once the report is allowed to start (see collect_report)."""
+        """One year's list, once the report is allowed to start (see collect_report). The year's
+        status after it, or None without an answer."""
         # Every computer of the school starts the report at the same times; the concession says
         # which one reads it. Taken before the Smecel (10/11/2026: the other computer read the
         # whole report and threw it away, and its history showed a run "interrupted").
@@ -101,8 +104,21 @@ class ReportRun:
                              read_ms=round((send_started - read_started) * 1000),
                              send_ms=round((time.monotonic() - send_started) * 1000))
         # The window shows the Ecossistema's view of the report at once.
-        try: self._fresh(year)
-        except Exception: pass
+        try: return self._fresh(year)
+        except Exception: return None
+
+    def _read_new_year_grid(self, status, fresh, year, zone, epoch):
+        """The weekly grid of a year already created whose classes did not begin (owner request
+        26/12/2026): no frequency run reads it yet, so it goes with the year's student list. The
+        Smecel shows it once it turns to that year, known by the classes of the year's own list."""
+        reading = next((y['reading'] for y in status.get('years', ()) if y['academicYear'] == year), None)
+        if reading != 'closed' or not fresh or not fresh['classes'] or not self._schedule_due(year): return
+        def collect():
+            def read():
+                self._check(epoch, lease=False)
+                return self._source.operational_year_classes(year)
+            self._collect_schedule(epoch, self._verified(read), fresh, zone)
+        self._step(epoch, 'Horário', 'Grade de horários', 'schedule-sent', collect)
 
     def _report_failed(self, error, epoch, year=None):
         """A failed report: its code shown and logged, the Smecel session kept or its browser closed.

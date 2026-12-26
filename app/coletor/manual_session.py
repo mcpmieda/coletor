@@ -335,6 +335,10 @@ class ManualSession:
         from .class_schedule import schedule_from_observation
         return self._operational_read(lambda driver: schedule_from_observation(driver.schedule(), class_ids))
 
+    def operational_year_classes(self, year):
+        """The Smecel's classes of a year that is not the session's (its own list is untouched)."""
+        return self._operational_read(lambda driver: driver.discover(year)['classes'])
+
     def operational_incidents(self, year):
         """The school year's Smecel incidents (owner decision 29/10/2026)."""
         from .class_incidents import incidents_from_observation
