@@ -69,7 +69,7 @@ class ReportRun:
         for year in years:
             try:
                 fresh = self._read_and_send_report(year, zone, epoch)
-                self._read_new_year_grid(status, fresh, year, zone, epoch)
+                self._read_new_year_grid(status, fresh, year, epoch)
             except Exception as error:
                 failed = self._report_failed(error, epoch, year) or failed
                 if self._report['code'] in STOP_CODES: return failed
@@ -107,7 +107,7 @@ class ReportRun:
         try: return self._fresh(year)
         except Exception: return None
 
-    def _read_new_year_grid(self, status, fresh, year, zone, epoch):
+    def _read_new_year_grid(self, status, fresh, year, epoch):
         """The weekly grid of a year already created whose classes did not begin (owner request
         26/12/2026): no frequency run reads it yet, so it goes with the year's student list. The
         Smecel shows it once it turns to that year, known by the classes of the year's own list."""
@@ -117,7 +117,7 @@ class ReportRun:
             def read():
                 self._check(epoch, lease=False)
                 return self._source.operational_year_classes(year)
-            self._collect_schedule(epoch, self._verified(read), fresh, zone)
+            self._collect_schedule(epoch, self._verified(read), fresh, school_zone(fresh['settings'], report=True))
         self._step(epoch, 'Horário', 'Grade de horários', 'schedule-sent', collect)
 
     def _report_failed(self, error, epoch, year=None):
