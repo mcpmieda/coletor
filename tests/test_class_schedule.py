@@ -5,6 +5,8 @@ import unittest
 from coletor.class_catalog import OtherYear
 from coletor.class_schedule import grade_url, matches_grade, schedule_from_observation
 
+# The classes of the year read, as the class list has them.
+CLASSES = {'13331', '13332'}
 DAYS = ['SEGUNDA', 'TERÇA', 'QUARTA', 'QUINTA', 'SEXTA']
 
 
@@ -14,7 +16,7 @@ def row(slot, *cells): return [{'position': str(slot)}, *cells]
 
 def page():
     return {'url': grade_url(), 'password_form': False, 'context_organization': True, 'context_school': True,
-            'years': [2026], 'blocks': [
+            'blocks': [
         {'title': 'TURMA  SINTÉTICA A - MATUTINO', 'tables': 1,
          'links': ['anotacoes_turma.php?turma=13331', 'horariosEditar.php?c=13331',
                    'horario_gerar.php?escopo=turma&turma=13331&ano=2026'],
@@ -28,7 +30,7 @@ def page():
 
 class ClassScheduleTests(unittest.TestCase):
     def test_every_class_keeps_its_smecel_id_and_the_subject_exactly_as_stored(self):
-        grids = schedule_from_observation(page(), 2026)
+        grids = schedule_from_observation(page(), CLASSES)
         self.assertEqual(set(grids), {'13331', '13332'})
         self.assertEqual(grids['13331']['title'], 'TURMA SINTÉTICA A - MATUTINO')
         lessons = grids['13331']['lessons']
@@ -44,14 +46,23 @@ class ClassScheduleTests(unittest.TestCase):
         # In a new year the school makes them one by one; one missing refused the whole page.
         value = page()
         value['blocks'][1].update(tables=0, links=[], days=[], rows=[])
-        self.assertEqual(set(schedule_from_observation(value, 2026)), {'13331'})
+        self.assertEqual(set(schedule_from_observation(value, CLASSES)), {'13331'})
         value['blocks'][0].update(tables=0)
-        self.assertEqual(schedule_from_observation(value, 2026), {})
+        self.assertEqual(schedule_from_observation(value, CLASSES), {})
 
     def test_the_grid_of_another_year_is_waited_for(self):
-        # Its address says no year: the page does.
+        # The classes say it, whatever year is written on the page: their ids are new every year.
         value = page()
-        with self.assertRaises(OtherYear): schedule_from_observation(value, 2027)
+        value['blocks'][0]['title'] = 'TURMA SINTÉTICA A 2027 - MATUTINO'
+        with self.assertRaises(OtherYear): schedule_from_observation(value, {'99001', '99002'})
+        # A class of another kind (AEE) that the list does not have takes nothing from the year.
+        self.assertEqual(set(schedule_from_observation(value, {'13332', '13399'})), CLASSES)
+
+    def test_a_new_year_comes_with_its_classes_and_no_lesson(self):
+        value = page()
+        for block in value['blocks']: block['rows'] = [row(n, *[cell()] * 5) for n in range(1, 7)]
+        self.assertEqual(schedule_from_observation(value, CLASSES), {})
+        with self.assertRaises(OtherYear): schedule_from_observation(value, {'99001'})
 
     def test_only_the_grid_page_itself_is_recognized(self):
         self.assertTrue(matches_grade(grade_url()))
@@ -70,8 +81,6 @@ class ClassScheduleTests(unittest.TestCase):
             'login form': lambda v: v.update(password_form=True),
             'another school': lambda v: v.update(context_school=False),
             'another organization': lambda v: v.update(context_organization=False),
-            'another year': lambda v: v.update(years=[2025]),
-            'two years': lambda v: v.update(years=[2026, 2026]),
             'no class': lambda v: v.update(blocks=[]),
             'too many classes': lambda v: v.update(blocks=[copy.deepcopy(block(v))] * 65),
             'repeated class': lambda v: v['blocks'].append(copy.deepcopy(block(v))),
@@ -96,10 +105,10 @@ class ClassScheduleTests(unittest.TestCase):
             with self.subTest(name):
                 observation = broken(change)
                 with self.assertRaises(ValueError):
-                    schedule_from_observation(observation, 2026)
+                    schedule_from_observation(observation, CLASSES)
         for value in (None, [], 'grade', {'error': 'page_changed'}):
             with self.subTest(value), self.assertRaises(ValueError):
-                schedule_from_observation(value, 2026)
+                schedule_from_observation(value, CLASSES)
 
 
 if __name__ == '__main__':

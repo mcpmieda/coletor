@@ -58,9 +58,10 @@ class RunSteps:
         (the frequency's), matched to the Centro through the class list like the diaries. A failure
         here never fails the frequency run: the grid is tried again at the next run."""
         now, year = self._clock(), catalog['catalog']['scope']['year']
+        class_ids = {source['class_id'] for source in catalog['catalog']['classes']}
         def read():
             self._check(epoch, lease=False)
-            return self._source.operational_schedule(year)
+            return self._source.operational_schedule(class_ids)
         # Read and compare first; the lease is taken again only when there is something to send.
         grids = self._verified(read)
         self._schedule_read_at = now
