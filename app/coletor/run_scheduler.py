@@ -6,8 +6,13 @@ import threading
 from zoneinfo import ZoneInfo
 
 from .device_provider import FrequencyError
+from .institutional_access import AccessDenied
 from .agenda import (agendas, report_times, _rule_times)
 from .diary import (stamp)
+
+# Between the tries of telling the Centro how a reading it asked for ended.
+FINISH_RETRY_SECONDS = 5
+
 
 class Scheduler:
     """When each run starts (FrequencyRuntime)."""
@@ -30,9 +35,11 @@ class Scheduler:
             raise
         if status['settings']['paused']:
             self.cancel(purge=False, school_pause=True)
-            self._report_tick(status)  # The pause is of its own year: another one's list goes on.
+            # The pause is of its own year: another one's list goes on.
+            if not self._requested_tick(status): self._report_tick(status)
             return
         schedule = self._last_schedule = agendas(status)[0]
+        if self._requested_tick(status): return
         if self._report_tick(status):
             self._note_busy_slot()  # A frequency time of this same minute: right after the report.
             return
@@ -51,6 +58,67 @@ class Scheduler:
         self._minute = minute  # No replay after sleep/offline, including DST.
         shifts, keys, late = self._slots_due(schedule, now)
         if shifts: self._start_scheduled(shifts, keys, late)
+
+    def _requested_tick(self, status):
+        """Starts a reading asked for in the Centro ("Coletar agora", owner decision 26/12/2026).
+        The Ecossistema gives each request to one computer. True when the tick is spent."""
+        if self._source_blocked: return False
+        return any(self._take_requested(request, status) for request in status.get('requests') or []
+                   if self._can_read(request['kind'], status))
+
+    def _take_requested(self, request, status):
+        """Takes one request and starts its reading; False when it is another computer's."""
+        if not self._operation.acquire(blocking=False): return False
+        started = False
+        try:
+            # What the agenda has for this same minute runs right after: noted before the take,
+            # whose answer may only come in the next minute.
+            if not status['settings']['paused']: self._note_busy_slot()
+            self._note_busy_report()
+            self._mutation('take-collection', self._year, collectionId=request['collectionId'])
+            threading.Thread(target=self._run_requested, args=(request,), daemon=True, name='collector-requested').start()
+            started = True
+        except AccessDenied: pass  # Another computer's, or its turn (lease-busy), or no answer.
+        finally:
+            if not started: self._operation.release()
+        return started
+
+    def _run_requested(self, request):
+        """The reading of a request this computer took, and how it ended, told to the Centro."""
+        try:
+            code = self._read_requested(request['kind'])
+            for _attempt in range(3):
+                try:
+                    self._mutation('finish-collection', self._year, collectionId=request['collectionId'],
+                                   code=code and code.replace('-', '_').upper())
+                    return
+                except Exception:  # Whoever asked is waiting for this: a blip is tried again.
+                    if self._stop.wait(FINISH_RETRY_SECONDS): return
+        finally: self._operation.release()
+
+    def _can_read(self, kind, status):
+        """Whether this computer does what is asked: the others may."""
+        if kind == 'report': return not self._report_paused
+        return (kind == 'frequency' and not status['settings']['paused'] and bool(status['classes'])
+                and self._has_saved_selection())
+
+    def _read_requested(self, kind):
+        """The reading as the window's button makes it; an expired Smecel session is tried once more, with
+        the saved login, before the person waiting is told. The code it ended with, None when it went through."""
+        if kind == 'report':
+            self.collect_report(_claimed=True)
+            if self._report['code'] == 'SOURCE_LOGIN_REQUIRED' and not self._source_blocked:
+                self.collect_report(_claimed=True)
+            code = self._report['code']
+        else:
+            self.collect(_claimed=True)
+            retry, self._login_retry = self._login_retry, None
+            if retry is not None:
+                self._history.record('login-retry')
+                self.collect(_claimed=True, _retry=True)
+            code = self._code
+        # The program is closing (an update): nothing was read, and another computer may do it.
+        return 'lease-busy' if self._exiting else code
 
     def _eligible_tick(self, status, schedule):
         """False when the tick ends here: no executable agenda, no class to collect, a login retry

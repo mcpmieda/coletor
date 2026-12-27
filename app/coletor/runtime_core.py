@@ -34,6 +34,8 @@ ALERT_CODES = {'SOURCE_LOGIN_REQUIRED', 'SOURCE_LOGIN_FAILED', 'CLASS_RECONCILIA
 LEASE_SECONDS = 300
 # How often the scheduler asks the Ecossistema while a time of the agenda is near.
 CHECK_SECONDS = 30
+# Away from the agenda, how often it asks whether the Centro wants a reading now (_asked).
+ASK_SECONDS = 60
 # Routine waits are not failures: a reserve computer or a school pause.
 # NO_CLASSES_IN_SHIFT: a slot of a shift this school (or this PC's choice) has
 # no linked class for. Nothing to do, and nothing wrong. year-closed: the school removed the year, or
@@ -84,7 +86,7 @@ class RuntimeCore:
         self._fired = set()
         self._pending_slots, self._last_schedule = set(), None
         self._stale = {}  # Fenced, uncommitted batches by source class (see _drain).
-        self._schedule_read_at = None  # When the weekly grid was last read (this session).
+        self._schedule_read_at = {}  # year: when its weekly grid was last read (this session).
         self._source_blocked = False
         # Shifts of a run whose Smecel session expired, read again at the next tick with the saved
         # login (owner request 23/10/2026: never wait for the next slot). Once per failed run.
@@ -102,7 +104,7 @@ class RuntimeCore:
         # The frequency's own pause still stops both.
         self._report_paused = False
         self._report_fired, self._report_pending, self._last_report_schedule = set(), None, None
-        self._last_tick = 0
+        self._last_tick = self._last_asked = 0
         self._status_at = None  # When the Ecossistema last answered a status (local clock).
         self._check_unanswered = False  # The scheduler's last check got no usable answer (see _fresh).
         self._last_trace = None  # The last internal failure written to the history (see _trace).
@@ -158,7 +160,7 @@ class RuntimeCore:
 
     def _work_in(self, year):
         with self._lock:
-            self._year, self._lease, self._schedule_read_at = year, None, None
+            self._year, self._lease = year, None
             # A notice left by the other year's classes says nothing of this one's.
             if self._state == 'error': self._state, self._code = 'reserve', None
 
@@ -267,9 +269,10 @@ class RuntimeCore:
             # Clock corrections must not suspend collection checks until the
             # old wall-clock time is reached again. _fired still blocks repeats.
             if 0 <= elapsed < CHECK_SECONDS: continue
-            if self._quiet(now): continue
-            self._last_tick = now
-            try: self.tick()
+            try:
+                if self._quiet(now) and not self._asked(now): continue
+                self._last_tick = now
+                self.tick()
             except Exception as error: self._error(error)
 
     def _slots_waiting(self):
@@ -288,6 +291,15 @@ class RuntimeCore:
         if not 0 <= now - answered < QUIET_REFRESH_SECONDS: return False
         try: return not agenda_near(*agendas(status), now)
         except (KeyError, TypeError, ValueError): return False  # ZoneInfoNotFoundError is a KeyError.
+
+    def _asked(self, now):
+        """During the quiet hours, whether someone pressed "Coletar agora" in the Centro. A server
+        from before it sends no ticket, and is never asked."""
+        with self._lock:
+            ticket = self._status.get('noticeTicket') if self._active and not self._paused else None
+        if ticket is None or 0 <= now - self._last_asked < ASK_SECONDS: return False
+        self._last_asked = now
+        return self._provider.collection_waiting(ticket)
 
     @staticmethod
     def _state_for(code):

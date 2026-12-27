@@ -29,7 +29,7 @@ from .windows_device_key import WindowsDeviceKey, DeviceKeyError, TPM_PROVIDER, 
 PREFIX = '/api/frequency-collector/'
 POLL = 'pairings/poll'
 CANCEL = 'pairings/cancel'
-PATHS = {PREFIX + p for p in ('config', 'pairings', POLL, CANCEL, 'pairings/claim', 'challenge', 'access', 'revoke', 'device-status', 'frequency')}
+PATHS = {PREFIX + p for p in ('config', 'pairings', POLL, CANCEL, 'pairings/claim', 'challenge', 'access', 'revoke', 'device-status', 'frequency', 'pending')}
 JSON_TYPE = 'application/json'
 # 43 unpadded base64url characters (32 bytes): key thumbprints, nonces, account keys, poll tokens, request hashes.
 TOKEN_PATTERN = r'[A-Za-z0-9_-]{43}'
@@ -397,6 +397,13 @@ class DeviceProvider:
                 raise
             except (ValueError, TypeError, RecursionError):
                 raise FrequencyError('unavailable') from None
+
+    def collection_waiting(self, ticket):
+        """Whether the Centro asked for a reading ("Coletar agora"): the short question of every
+        minute, which the Ecossistema answers without its database. The ticket came with the last
+        status, so the device signs nothing. No answer is a no: the next status brings the request."""
+        try: return decode(self._request('pending', {'ticket': ticket})).get('pending') is True
+        except AccessDenied: return False
 
     def public_status(self):
         with self._lock:

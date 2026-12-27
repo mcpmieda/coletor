@@ -24,6 +24,12 @@ lease precede o primeiro envio. Não se renova um lote cuja resposta ficou incer
 sem consultar seu recibo original. Não há coleta sobreposta ou replay de horários
 perdidos. IANA vem de tzdata fixado no pacote, inclusive fins de semana opcionais.
 
+O Centro também pede uma coleta na hora ("Coletar agora", decisão do responsável em
+26/12/2026). O pedido vem no status (`requests`); um computador o pega, lê como
+pelo botão da janela e conta ao Centro como terminou. Longe da agenda, em que o
+status completo só sai a cada 9 minutos, o Coletor pergunta a cada minuto se há
+pedido, sem prova assinada: o Ecossistema responde sem abrir o banco.
+
 Pausa local interrompe o trabalho deste PC; pausa escolar é CAS no servidor.
 Sessão Smecel expirada: com o acesso salvo (DPAPI, só leitura pelo worker), o
 Coletor entra sozinho uma vez por coleta; senha recusada para a coleta até o

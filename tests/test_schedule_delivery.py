@@ -53,7 +53,8 @@ class GridSource(Source):
         value['catalog']['classes'].append({'class_id': '55555', 'year': 2026, 'name': 'TURMA SEM CENTRO', 'shift': 'matutino'})
         return value
 
-    def operational_schedule(self, year):
+    def operational_schedule(self, class_ids):
+        self.class_ids = class_ids
         self.grid_reads += 1
         if self.fail: raise SessionError('SOURCE_READ_FAILED')
         return copy.deepcopy(self.grids)
@@ -88,6 +89,8 @@ class ScheduleDeliveryTests(unittest.TestCase):
         self.assertEqual(sent[0]['classes'], [{'classId': 10, 'sourceClassId': '13331',
                                                'sourceClassLabel': 'TURMA SINTÉTICA A', 'lessons': LESSONS}])
         self.assertEqual(sent[0]['fencingToken'], self.provider.fence)
+        # The year of the grid is known by the classes of the list just read.
+        self.assertIn('13331', self.source.class_ids)
         self.assertTrue(sent[0]['sourceVersion'].startswith('sha256:'))
         self.assertEqual(self.history('schedule-sent')[0]['sent'], 1)
         # The local copy is encrypted: no subject on disk.
@@ -142,13 +145,13 @@ class ScheduleDeliveryTests(unittest.TestCase):
         self.assertEqual(self.history('schedule-sent')[0]['sent'], 0)  # The server already had it.
 
     def test_a_school_pause_found_before_sending_stops_the_run(self):
-        self.source.operational_schedule = lambda year: (setattr(self.provider, 'paused', True), self.source.grids)[1]
+        self.source.operational_schedule = lambda class_ids: (setattr(self.provider, 'paused', True), self.source.grids)[1]
         self.runtime.collect()
         self.assertEqual([r for r in self.provider.requests if r['operation'] == 'schedule-collect'], [])
         self.assertFalse(self.history('schedule-sent'))
 
     def test_lost_access_while_reading_the_grid_stops_the_run(self):
-        self.source.operational_schedule = lambda year: (setattr(self.access, 'denied', True), self.source.grids)[1]
+        self.source.operational_schedule = lambda class_ids: (setattr(self.access, 'denied', True), self.source.grids)[1]
         self.assertNotEqual(self.runtime.collect()['state'], 'ready')
         self.assertEqual([r for r in self.provider.requests if r['operation'] == 'schedule-collect'], [])
         self.assertFalse([e for e in self.history('failure') if e.get('label') == 'Grade de horários'])
