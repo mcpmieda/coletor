@@ -109,8 +109,8 @@ class ReportRun:
 
     def _read_new_year_grid(self, status, fresh, year, epoch):
         """The weekly grid of a year already created whose classes did not begin (owner request
-        26/12/2026): no frequency run reads it yet, so it goes with the year's student list. The
-        Smecel shows it once it turns to that year, known by the classes of the year's own list."""
+        26/12/2026): no frequency run reads it yet, so it goes with the year's student list, as
+        soon as the school publishes it."""
         reading = next((y['reading'] for y in status.get('years', ()) if y['academicYear'] == year), None)
         if reading != 'closed' or not fresh or not fresh['classes'] or not self._schedule_due(year): return
         def collect():

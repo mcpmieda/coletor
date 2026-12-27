@@ -330,10 +330,11 @@ class ManualSession:
             # A page that does not match what is recognized is 'unrecognized'; the worker says the rest.
             raise SessionError('SOURCE_READ_FAILED', failure_reason(error, 'unrecognized' if type(error) is ValueError else None)) from None
 
-    def operational_schedule(self, class_ids):
-        """The school's weekly grid (owner decision 22/10/2026), of the year with these classes."""
+    def operational_schedule(self, year, class_ids):
+        """The weekly grid of these classes of the year, with their teachers (owner decisions 22/10 and
+        22/12/2026)."""
         from .class_schedule import schedule_from_observation
-        return self._operational_read(lambda driver: schedule_from_observation(driver.schedule(), class_ids))
+        return self._operational_read(lambda driver: schedule_from_observation(driver.schedule(year, class_ids), class_ids))
 
     def operational_year_classes(self, year):
         """The Smecel's classes of a year that is not the session's (its own list is untouched)."""

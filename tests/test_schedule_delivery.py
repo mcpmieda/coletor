@@ -1,11 +1,11 @@
-"""The weekly grid goes only when it changed, or once a day (owner decision 22/10/2026)."""
+"""The weekly grid and its teachers go only when they changed, or once a day (owner decision 22/10/2026)."""
 import copy
 import tempfile
 import unittest
 
 from coletor.device_provider import FrequencyError
 from coletor.frequency_runtime import FrequencyRuntime
-from coletor.local_copy import schedule_hash
+from coletor.local_copy import payload_hash
 from coletor.manual_session import SessionError
 from coletor.protected_storage import ProtectedStorage
 
@@ -13,6 +13,7 @@ from test_frequency_runtime import DEVICE, Access, Source, SyntheticCrypto
 from test_unchanged_delivery import CopyProvider
 
 LESSONS = [{'weekday': 1, 'slot': 1, 'subject': 'DISCIPLINA UM'}, {'weekday': 2, 'slot': 3, 'subject': 'PRÁTICA SINTÉTICA'}]
+TEACHERS = [{'subject': 'DISCIPLINA UM', 'sourceId': '900', 'name': 'PESSOA UM'}]
 
 
 class ScheduleProvider(CopyProvider):
@@ -30,7 +31,7 @@ class ScheduleProvider(CopyProvider):
         if self.reject: raise FrequencyError(self.reject)
         classes = []
         for item in payload['classes']:
-            digest = schedule_hash(item)
+            digest = payload_hash([item['lessons'], item['teachers']])
             classes.append({'classId': item['classId'], 'changed': self.grids_held.get(item['classId']) != digest})
             self.grids_held[item['classId']] = digest
         result = {'contractVersion': 2, 'state': 'committed', 'operation': 'schedule-collect',
@@ -44,17 +45,16 @@ class GridSource(Source):
         super().__init__()
         self.grid_reads = 0
         self.fail = False
-        # 13331 is the selected class (Centro class 10); 55555 is on the grid but not in the Centro.
-        self.grids = {'13331': {'title': 'TURMA SINTÉTICA A', 'lessons': copy.deepcopy(LESSONS)},
-                      '55555': {'title': 'TURMA SEM CENTRO', 'lessons': copy.deepcopy(LESSONS)}}
+        # 13331 is the selected class (Centro class 10); 55555 is in the class list but not in the Centro.
+        self.grids = {'13331': {'lessons': copy.deepcopy(LESSONS), 'teachers': copy.deepcopy(TEACHERS)}}
 
     def operational_catalog(self, storage, year):
         value = super().operational_catalog(storage, year)
         value['catalog']['classes'].append({'class_id': '55555', 'year': 2026, 'name': 'TURMA SEM CENTRO', 'shift': 'matutino'})
         return value
 
-    def operational_schedule(self, class_ids):
-        self.class_ids = class_ids
+    def operational_schedule(self, year, class_ids):
+        self.asked = (year, class_ids)
         self.grid_reads += 1
         if self.fail: raise SessionError('SOURCE_READ_FAILED')
         return copy.deepcopy(self.grids)
@@ -87,15 +87,16 @@ class ScheduleDeliveryTests(unittest.TestCase):
         sent = self.run_once()
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]['classes'], [{'classId': 10, 'sourceClassId': '13331',
-                                               'sourceClassLabel': 'TURMA SINTÉTICA A', 'lessons': LESSONS}])
+                                               'sourceClassLabel': 'TURMA SINTÉTICA A', 'lessons': LESSONS,
+                                               'teachers': TEACHERS}])
         self.assertEqual(sent[0]['fencingToken'], self.provider.fence)
-        # The year of the grid is known by the classes of the list just read.
-        self.assertIn('13331', self.source.class_ids)
+        # Only the classes the Centro knows are asked for, each a request to the Smecel.
+        self.assertEqual(self.source.asked, (2026, {'13331'}))
         self.assertTrue(sent[0]['sourceVersion'].startswith('sha256:'))
         self.assertEqual(self.history('schedule-sent')[0]['sent'], 1)
-        # The local copy is encrypted: no subject on disk.
-        path = self.storage.directory / 'copy-schedule.dpapi'
-        self.assertNotIn('DISCIPLINA'.encode(), path.read_bytes())
+        # The local copy is encrypted and has only hashes: no subject nor teacher on disk.
+        kept = (self.storage.directory / 'copy-schedule.dpapi').read_bytes()
+        self.assertFalse(b'DISCIPLINA' in kept or b'PESSOA' in kept)
 
     def test_a_grid_that_did_not_arrive_is_tried_at_the_next_run(self):
         self.provider.reject = 'unavailable'
@@ -119,6 +120,13 @@ class ScheduleDeliveryTests(unittest.TestCase):
         self.assertEqual(self.run_once(after=600), [])
         sent = self.run_once(after=3000)
         self.assertEqual(sent[0]['classes'][0]['lessons'][0]['subject'], 'DISCIPLINA DOIS')
+        self.assertEqual(self.history('schedule-sent')[0]['sent'], 1)
+
+    def test_another_teacher_goes_at_the_next_hourly_read_with_the_same_grid(self):
+        self.run_once()
+        self.source.grids['13331']['teachers'][0].update(sourceId='901', name='PESSOA DOIS')
+        sent = self.run_once(after=3600)
+        self.assertEqual((sent[0]['classes'][0]['lessons'], sent[0]['classes'][0]['teachers'][0]['sourceId']), (LESSONS, '901'))
         self.assertEqual(self.history('schedule-sent')[0]['sent'], 1)
 
     def test_a_grid_that_cannot_be_read_never_fails_the_run_and_is_tried_again(self):
@@ -145,13 +153,13 @@ class ScheduleDeliveryTests(unittest.TestCase):
         self.assertEqual(self.history('schedule-sent')[0]['sent'], 0)  # The server already had it.
 
     def test_a_school_pause_found_before_sending_stops_the_run(self):
-        self.source.operational_schedule = lambda class_ids: (setattr(self.provider, 'paused', True), self.source.grids)[1]
+        self.source.operational_schedule = lambda *_: (setattr(self.provider, 'paused', True), self.source.grids)[1]
         self.runtime.collect()
         self.assertEqual([r for r in self.provider.requests if r['operation'] == 'schedule-collect'], [])
         self.assertFalse(self.history('schedule-sent'))
 
     def test_lost_access_while_reading_the_grid_stops_the_run(self):
-        self.source.operational_schedule = lambda class_ids: (setattr(self.access, 'denied', True), self.source.grids)[1]
+        self.source.operational_schedule = lambda *_: (setattr(self.access, 'denied', True), self.source.grids)[1]
         self.assertNotEqual(self.runtime.collect()['state'], 'ready')
         self.assertEqual([r for r in self.provider.requests if r['operation'] == 'schedule-collect'], [])
         self.assertFalse([e for e in self.history('failure') if e.get('label') == 'Grade de horários'])

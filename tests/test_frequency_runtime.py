@@ -128,7 +128,7 @@ class Source:
         return {'selected_class_ids': ['13331'], 'unavailable_class_ids': [], 'catalog': {'scope': {'year': 2026}, 'classes': [
                 {'class_id': '13331', 'year': 2026, 'name': 'TURMA SINTÉTICA A', 'shift': 'matutino'}]}}
     def operational_capture(self, class_id): self.reads += 1; self.on_capture(); return preview()
-    def operational_schedule(self, class_ids): return {}  # No weekly grid unless a test gives one.
+    def operational_schedule(self, year, class_ids): return {}  # No weekly grid unless a test gives one.
     def operational_incidents(self, year): return {'complete': True, 'students': []}  # None unless a test gives some.
     def preserve_and_close(self, storage): self.close()
     def remember_if_ready(self, storage): pass

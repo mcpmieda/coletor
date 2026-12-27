@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .device_provider import canonical_frequency
 from .institutional_access import AccessDenied
-from .local_copy import (incident_changes, incident_keys, schedule_hash)
+from .local_copy import (incident_changes, incident_keys, payload_hash)
 from .manual_session import SessionError, failure_reason
 from .agenda import (school_zone)
 from .diary import (SHA256_PREFIX, class_key)
@@ -50,29 +50,30 @@ class RunSteps:
         self._step(epoch, 'Ocorrências', 'Ocorrências', 'incidents-sent', lambda: self._collect_incidents(epoch, catalog, status))
 
     def _collect_schedule(self, epoch, sources, status, zone):
-        """The school's weekly grid for the Portal's "Horário" (owner decision 22/10/2026), of the
-        year of `status`; `sources`: the Smecel's classes of that year.
+        """The school's weekly grid for the Portal's "Horário" (owner decision 22/10/2026) and who
+        teaches each subject (22/12/2026), of the year of `status`; `sources`: the Smecel's classes of
+        that year.
 
         Read at most hourly, in the same verified session and under the same lease as the diaries.
-        Sent only when a class's grid differs from the local copy, or once a day; the server keeps a
+        Sent only when a class's grid or teachers differ from the local copy, or once a day; the server keeps a
         version per change and only freshness otherwise. Each grid goes with the class's Smecel id
         (the frequency's), matched to the Centro through the class list like the diaries. A failure
         here never fails the frequency run: the grid is tried again at the next run."""
         now, year = self._clock(), status['academicYear']
-        class_ids = {source['class_id'] for source in sources}
+        pairs, _ = self._pair_classes(sources, status['classes'], None)
+        class_ids = {source['class_id'] for source, _ in pairs}
         def read():
             self._check(epoch, lease=False)
-            return self._source.operational_schedule(class_ids)
+            return self._source.operational_schedule(year, class_ids)
         # Read and compare first; the lease is taken again only when there is something to send.
         grids = self._verified(read)
         self._schedule_read_at[year] = now
-        pairs, _ = self._pair_classes(sources, status['classes'], None)
         items = [{'classId': central['classId'], 'sourceClassId': source['class_id'],
-                  'sourceClassLabel': source['name'], 'lessons': grids[source['class_id']]['lessons']}
+                  'sourceClassLabel': source['name'], **grids[source['class_id']]}
                  for source, central in pairs if source['class_id'] in grids]
         if not items: return
         today = datetime.fromtimestamp(now, ZoneInfo(zone)).date().isoformat()
-        hashes = {str(item['classId']): schedule_hash(item) for item in items}
+        hashes = {str(item['classId']): payload_hash(item) for item in items}
         copy = self._load_copy('schedule')
         if isinstance(copy, dict) and copy.get('hashes') == hashes and copy.get('sentOn') == today:
             self._history.record('schedule-sent', sent=0)  # Read and the same: "sem alteração".

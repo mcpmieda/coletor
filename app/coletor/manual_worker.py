@@ -51,7 +51,7 @@ WORKER_REASONS = {
     "smecel-timeout": "smecel-timeout", "network": "network", "class-not-listed": "class-not-listed",
     "login-page": "login-page", "page_changed": "page-changed", "report_too_large": "too-large",
     "transport_limit": "too-large", "schedule_unavailable": "login-page", "incidents_unavailable": "login-page",
-    "report_unavailable": "login-page", "schedule_incomplete": "unrecognized", "other-year": "other-year",
+    "report_unavailable": "login-page", "other-year": "other-year",
 }
 
 
@@ -370,11 +370,10 @@ class BrowserWorker:
         return self._rpc({"command": "capture", "class_id": class_id, "year": year, "context_key": context_key},
                          timeout=DIARY_ANSWER_SECONDS)
 
-    def schedule(self):
-        # The school's weekly grid (owner decision 22/10/2026): one page, every class.
-        # Loading the page, bringing every class into view and waiting for its table takes longer
-        # than a capture (up to 30 s of waiting on top of the page itself).
-        return self._rpc({"command": "schedule"}, timeout=_answer_seconds(SCHEDULE_READ_SECONDS))
+    def schedule(self, year, class_ids):
+        # The weekly grids of these classes (owner decision 22/10/2026): the page, then a table for each.
+        return self._rpc({"command": "schedule", "year": year, "class_ids": sorted(class_ids)},
+                         timeout=_answer_seconds(SCHEDULE_READ_SECONDS))
 
     def incidents(self, year):
         # The school year's incidents (owner decision 29/10/2026): the list's pages, then every
@@ -549,15 +548,6 @@ class _SourcePage:
         self.owned["url"] = None  # The list is loaded again when needed.
         _reply(payload)
 
-    async def read_schedule(self):
-        from .class_schedule import SCHEDULE_JS, SCHEDULE_LOAD_JS
-        # Each class's table arrives only once it is in view: bring every one in and
-        # wait; a page still loading is never read.
-        loaded = await self.page.call(SCHEDULE_LOAD_JS)
-        if not isinstance(loaded, dict) or loaded.get("pending") != 0:
-            return {"error": "schedule_incomplete"}
-        return await self.page.call(SCHEDULE_JS)
-
     async def answer(self, command):
         try:
             await self._answer(command)
@@ -578,8 +568,10 @@ class _SourcePage:
             return
         year = command.get("year")
         if command["command"] == "schedule":
-            from .class_schedule import grade_url, matches_grade
-            await self.read_page(grade_url(), matches_grade, self.read_schedule, "schedule_unavailable", SCHEDULE_READ_SECONDS)
+            from .class_schedule import SCHEDULE_JS, grade_url, matches_grade
+            await self.read_page(grade_url(), matches_grade,
+                                 lambda: self.page.call(SCHEDULE_JS, {"year": year, "classIds": command["class_ids"]}),
+                                 "schedule_unavailable", SCHEDULE_READ_SECONDS)
             return
         if command["command"] == "incidents":
             from .class_incidents import INCIDENTS_JS, list_url as incidents_url, matches_list as matches_incidents
