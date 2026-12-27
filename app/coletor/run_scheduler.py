@@ -62,23 +62,26 @@ class Scheduler:
     def _requested_tick(self, status):
         """Starts a reading asked for in the Centro ("Coletar agora", owner decision 26/12/2026).
         The Ecossistema gives each request to one computer. True when the tick is spent."""
-        for request in status.get('requests') or []:
-            if self._source_blocked or not self._can_read(request['kind'], status): continue
-            if not self._operation.acquire(blocking=False): return False
-            started = False
-            try:
-                # What the agenda has for this same minute runs right after: noted before the take,
-                # whose answer may only come in the next minute.
-                if not status['settings']['paused']: self._note_busy_slot()
-                self._note_busy_report()
-                self._mutation('take-collection', self._year, collectionId=request['collectionId'])
-                threading.Thread(target=self._run_requested, args=(request,), daemon=True, name='collector-requested').start()
-                started = True
-                return True
-            except AccessDenied: pass  # Another computer's, or its turn (lease-busy), or no answer.
-            finally:
-                if not started: self._operation.release()
-        return False
+        if self._source_blocked: return False
+        return any(self._take_requested(request, status) for request in status.get('requests') or []
+                   if self._can_read(request['kind'], status))
+
+    def _take_requested(self, request, status):
+        """Takes one request and starts its reading; False when it is another computer's."""
+        if not self._operation.acquire(blocking=False): return False
+        started = False
+        try:
+            # What the agenda has for this same minute runs right after: noted before the take,
+            # whose answer may only come in the next minute.
+            if not status['settings']['paused']: self._note_busy_slot()
+            self._note_busy_report()
+            self._mutation('take-collection', self._year, collectionId=request['collectionId'])
+            threading.Thread(target=self._run_requested, args=(request,), daemon=True, name='collector-requested').start()
+            started = True
+        except AccessDenied: pass  # Another computer's, or its turn (lease-busy), or no answer.
+        finally:
+            if not started: self._operation.release()
+        return started
 
     def _run_requested(self, request):
         """The reading of a request this computer took, and how it ended, told to the Centro."""

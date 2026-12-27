@@ -87,6 +87,19 @@ def _class_id(links):
     return next(iter(ids))
 
 
+def _block_class(block):
+    """The class of a block, or None for one with no grid that does not say whose it is: a class the
+    school has not made yet never holds back the ones already made."""
+    if type(block) is not dict or block.get("tables") not in (0, 1) or not isinstance(block.get("title"), str):
+        raise ValueError("Um bloco da grade não corresponde à estrutura reconhecida.")
+    try:
+        return _class_id(block.get("links") if type(block.get("links")) is list else [None])
+    except ValueError:
+        if block["tables"] == 0:
+            return None
+        raise
+
+
 def schedule_from_observation(value, class_ids):
     """{class_id: {'title', 'lessons': [{'weekday' 1-5, 'slot' 1-6, 'subject'}]}} for every class whose
     grid was already made. `class_ids`: the classes of the year read, as the class list has them; a page
@@ -99,11 +112,9 @@ def schedule_from_observation(value, class_ids):
         raise ValueError("A grade está vazia ou fora do limite.")
     grids, seen = {}, set()
     for block in blocks:
-        if type(block) is not dict or block.get("tables") not in (0, 1) or not isinstance(block.get("title"), str):
-            raise ValueError("Um bloco da grade não corresponde à estrutura reconhecida.")
-        if block["tables"] == 0 and block.get("links") == []:  # Nothing in it, not even whose it is.
+        class_id = _block_class(block)
+        if class_id is None:
             continue
-        class_id = _class_id(block.get("links") if type(block.get("links")) is list else [None])
         if class_id in seen:
             raise ValueError("Turma repetida na grade.")
         seen.add(class_id)

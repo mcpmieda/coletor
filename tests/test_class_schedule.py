@@ -47,6 +47,9 @@ class ClassScheduleTests(unittest.TestCase):
         value = page()
         value['blocks'][1].update(tables=0, links=[], days=[], rows=[])
         self.assertEqual(set(schedule_from_observation(value, CLASSES)), {'13331'})
+        # One that only offers to make it does not say whose it is either.
+        value['blocks'][1].update(links=['#', 'grade_nova.php'])
+        self.assertEqual(set(schedule_from_observation(value, CLASSES)), {'13331'})
         value['blocks'][0].update(tables=0)
         self.assertEqual(schedule_from_observation(value, CLASSES), {})
 
