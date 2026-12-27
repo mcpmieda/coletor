@@ -282,6 +282,22 @@ class DeviceProviderTests(unittest.TestCase):
                 self.assertEqual(self.browser.call_count, 1)
                 connection.request.assert_called_once()
 
+    def test_the_short_question_carries_only_the_ticket_and_no_answer_is_a_no(self):
+        for status, body, waiting in [(200, b'{"contractVersion":2,"state":"ready","pending":true}', True),
+                                      (200, b'{"contractVersion":2,"state":"ready","pending":false}', False),
+                                      (403, b'{}', False), (404, b'{}', False), (503, b'{}', False), (200, b'x', False)]:
+            with self.subTest(status=status, body=body):
+                reply = Mock(status=status)
+                reply.getheader.side_effect = lambda name: {'Content-Type': 'application/json'}.get(name)
+                reply.read.return_value = body
+                connection = Mock()
+                connection.getresponse.return_value = reply
+                self.provider._transport = OfficialTransport(connection=lambda: connection)
+                self.assertIs(self.provider.collection_waiting('bilhete'), waiting)
+                connection.request.assert_called_once()
+                self.assertEqual(connection.request.call_args.args, ('POST', PREFIX + 'pending'))
+                self.assertEqual(connection.request.call_args.kwargs['body'], b'{"ticket":"bilhete"}')
+
     def test_requests_in_a_burst_share_one_connection_and_never_an_old_or_failed_one(self):
         # About 270 requests per collection each opened its own TCP and TLS connection (17/11/2026).
         opened, clock = [], [100.0]

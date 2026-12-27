@@ -6,6 +6,7 @@ import threading
 from zoneinfo import ZoneInfo
 
 from .device_provider import FrequencyError
+from .institutional_access import AccessDenied
 from .agenda import (agendas, report_times, _rule_times)
 from .diary import (stamp)
 
@@ -33,6 +34,10 @@ class Scheduler:
             self._report_tick(status)  # The pause is of its own year: another one's list goes on.
             return
         schedule = self._last_schedule = agendas(status)[0]
+        if self._requested_tick(status):
+            self._note_busy_slot()  # What the agenda has for this same minute: right after it.
+            self._note_busy_report()
+            return
         if self._report_tick(status):
             self._note_busy_slot()  # A frequency time of this same minute: right after the report.
             return
@@ -51,6 +56,48 @@ class Scheduler:
         self._minute = minute  # No replay after sleep/offline, including DST.
         shifts, keys, late = self._slots_due(schedule, now)
         if shifts: self._start_scheduled(shifts, keys, late)
+
+    def _requested_tick(self, status):
+        """Starts a reading asked for in the Centro ("Coletar agora", owner decision 26/12/2026).
+        The Ecossistema gives each request to one computer. True when the tick is spent."""
+        for request in status.get('requests') or []:
+            kind = request['kind']
+            if self._source_blocked or not self._can_read(kind, status): continue
+            if not self._operation.acquire(blocking=False): return False
+            try: self._mutation('take-collection', self._year, collectionId=request['collectionId'])
+            except AccessDenied:  # Another computer's, or its turn (lease-busy), or no answer.
+                self._operation.release()
+                continue
+            def run_requested():
+                try:
+                    code = self._read_requested(kind)
+                    try:
+                        self._mutation('finish-collection', self._year, collectionId=request['collectionId'],
+                                       code=code and code.replace('-', '_').upper())
+                    except AccessDenied: pass  # The Centro stops waiting for it by itself.
+                finally: self._operation.release()
+            threading.Thread(target=run_requested, daemon=True, name='collector-requested').start()
+            return True
+        return False
+
+    def _can_read(self, kind, status):
+        """Whether this computer does what is asked: the others may."""
+        if kind == 'report': return not self._report_paused
+        return kind == 'frequency' and bool(status['classes']) and self._has_saved_selection()
+
+    def _read_requested(self, kind):
+        """The reading as the window's button makes it; an expired Smecel session is tried once more, with
+        the saved login, before the person waiting is told. The code it ended with, None when it went through."""
+        if kind == 'report':
+            read, ended = self.collect_report, lambda: self._report['code']
+        else:
+            read, ended = self.collect, lambda: self._code
+        read(_claimed=True)
+        if ended() == 'SOURCE_LOGIN_REQUIRED' and not self._source_blocked:
+            self._login_retry = None
+            self._history.record('login-retry')
+            read(_claimed=True)
+        return ended()
 
     def _eligible_tick(self, status, schedule):
         """False when the tick ends here: no executable agenda, no class to collect, a login retry
