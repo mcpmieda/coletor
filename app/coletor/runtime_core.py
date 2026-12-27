@@ -86,7 +86,7 @@ class RuntimeCore:
         self._fired = set()
         self._pending_slots, self._last_schedule = set(), None
         self._stale = {}  # Fenced, uncommitted batches by source class (see _drain).
-        self._schedule_read_at = None  # When the weekly grid was last read (this session).
+        self._schedule_read_at = {}  # year: when its weekly grid was last read (this session).
         self._source_blocked = False
         # Shifts of a run whose Smecel session expired, read again at the next tick with the saved
         # login (owner request 23/10/2026: never wait for the next slot). Once per failed run.
@@ -160,7 +160,7 @@ class RuntimeCore:
 
     def _work_in(self, year):
         with self._lock:
-            self._year, self._lease, self._schedule_read_at = year, None, None
+            self._year, self._lease = year, None
             # A notice left by the other year's classes says nothing of this one's.
             if self._state == 'error': self._state, self._code = 'reserve', None
 

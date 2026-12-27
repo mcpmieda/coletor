@@ -5,6 +5,10 @@ school made its grid, a table of Monday to Friday by lesson position. Only the s
 kept, exactly as the Smecel stores it ("LINGUA PORTUGUESA", no accent added); the teacher is never
 read; a free position ("VAGA") is left out. Anything that does not match the recognized structure
 rejects the whole page.
+
+The page always shows the year the Smecel is in (with `?ano=` too, seen 26/12/2026). Which one that is
+comes from the classes in it, never from a year written on the page, which may change place (owner
+request 26/12/2026): the class ids are new every year, and the class list says those of the year read.
 """
 import re
 from urllib.parse import parse_qsl, urlsplit
@@ -43,7 +47,6 @@ SCHEDULE_JS = """() => {
   if(blocks.length>MAX_BLOCKS)return {error:'schedule_too_large'};
   return {url:location.href,password_form:!!document.querySelector('input[type=password]'),
     CONTEXT_JS,
-    years:[...text.matchAll(/\\d+ turmas Ano letivo (\\d{4})/g)].map(m=>Number(m[1])),
     blocks:blocks.map(block=>{
       const tables=block.querySelectorAll('table');
       const table=tables.length===1?tables[0]:null;
@@ -84,29 +87,31 @@ def _class_id(links):
     return next(iter(ids))
 
 
-def schedule_from_observation(value, year):
+def schedule_from_observation(value, class_ids):
     """{class_id: {'title', 'lessons': [{'weekday' 1-5, 'slot' 1-6, 'subject'}]}} for every class whose
-    grid was already made. The address says no year: the page itself does."""
+    grid was already made. `class_ids`: the classes of the year read, as the class list has them; a page
+    with none of them is of another year. In a new year it comes with the classes and no lesson."""
     if (type(value) is not dict or not matches_grade(value.get("url")) or value.get("password_form")
-            or value.get("context_organization") is not True or value.get("context_school") is not True
-            or type(value.get("years")) is not list or len(value["years"]) != 1):
+            or value.get("context_organization") is not True or value.get("context_school") is not True):
         raise ValueError(f"A grade não corresponde à escola reconhecida ({ORGANIZATION} / {SCHOOL}).")
-    if value["years"][0] != year:
-        raise OtherYear("A grade é de outro ano letivo.")
     blocks = value.get("blocks")
     if type(blocks) is not list or not 1 <= len(blocks) <= MAX_BLOCKS:
         raise ValueError("A grade está vazia ou fora do limite.")
-    grids = {}
+    grids, seen = {}, set()
     for block in blocks:
         if type(block) is not dict or block.get("tables") not in (0, 1) or not isinstance(block.get("title"), str):
             raise ValueError("Um bloco da grade não corresponde à estrutura reconhecida.")
-        if block["tables"] == 0:  # In a new year the school makes the grids one class at a time.
+        if block["tables"] == 0 and block.get("links") == []:  # Nothing in it, not even whose it is.
             continue
         class_id = _class_id(block.get("links") if type(block.get("links")) is list else [None])
-        if class_id in grids:
+        if class_id in seen:
             raise ValueError("Turma repetida na grade.")
-        lessons = _block_lessons(block)
-        grids[class_id] = {"title": " ".join(block["title"].split()), "lessons": lessons}
+        seen.add(class_id)
+        lessons = _block_lessons(block) if block["tables"] else []
+        if lessons:  # In a new year the school makes the grids one class at a time.
+            grids[class_id] = {"title": " ".join(block["title"].split()), "lessons": lessons}
+    if seen.isdisjoint(class_ids):
+        raise OtherYear("A grade é de outro ano letivo.")
     return grids
 
 
