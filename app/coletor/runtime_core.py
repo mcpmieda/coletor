@@ -269,9 +269,10 @@ class RuntimeCore:
             # Clock corrections must not suspend collection checks until the
             # old wall-clock time is reached again. _fired still blocks repeats.
             if 0 <= elapsed < CHECK_SECONDS: continue
-            if self._quiet(now) and not self._asked(now): continue
-            self._last_tick = now
-            try: self.tick()
+            try:
+                if self._quiet(now) and not self._asked(now): continue
+                self._last_tick = now
+                self.tick()
             except Exception as error: self._error(error)
 
     def _slots_waiting(self):

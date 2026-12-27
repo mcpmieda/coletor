@@ -1,15 +1,20 @@
 """A reading asked for in the Centro ("Coletar agora"): who takes it, what it says at the end and the
 short question of the quiet hours. Synthetic data only."""
+from datetime import datetime
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
+from coletor import run_scheduler
 from coletor.device_provider import FrequencyError
 from coletor.frequency_runtime import FrequencyRuntime
+from coletor.institutional_access import AccessDenied
 from coletor.manual_session import SessionError
 from coletor.protected_storage import ProtectedStorage
 from coletor.runtime_core import ASK_SECONDS
+from coletor.windows_device_key import DeviceKeyError
 
 from test_frequency_runtime import Access, DEVICE, Provider, Source, SyntheticCrypto
 
@@ -129,14 +134,107 @@ class RequestedCollectionTests(unittest.TestCase):
         self.assertEqual((self.source.reads, provider.finished), (1, [None]))
         self.assertIsNone(self.runtime._login_retry)
 
-    def test_a_time_of_the_agenda_met_by_the_request_runs_right_after_it(self):
-        provider = self.asked_for('report')
-        self.runtime.collect_report = Mock()
-        self.runtime._note_busy_slot = Mock()
+    def test_a_session_expired_twice_is_told_and_not_tried_a_third_time(self):
+        provider = self.asked_for('frequency')
+        self.storage.load_credential = lambda: {'email': 'pessoa@exemplo.invalid', 'password': 'senha-sintetica'}
+        self.source.operational_catalog = Mock(side_effect=SessionError('SOURCE_LOGIN_REQUIRED'))
         self.runtime.tick()
         self.settle()
-        self.runtime._note_busy_slot.assert_called_once()
+        self.runtime.tick()
+        self.settle()
+        self.assertEqual((self.source.operational_catalog.call_count, provider.finished), (2, ['SOURCE_LOGIN_REQUIRED']))
+
+    def agenda_now(self):
+        """An agenda whose morning time is this very minute."""
+        now = datetime.fromtimestamp(self.provider.now, ZoneInfo('America/Bahia'))
+        rule = next(r for r in self.provider.shared_schedule['rules']
+                    if r['weekday'] == (now.weekday() + 1) % 7 and r['shift'] == 'matutino')
+        rule.update(enabled=True, times=[now.strftime('%H:%M')])
+
+    def test_a_time_of_the_agenda_met_by_the_request_runs_once_right_after_it(self):
+        provider = self.asked_for('report')
+        self.agenda_now()
+        self.runtime.collect_report = Mock()
+        self.runtime.tick()
+        self.settle()
+        self.assertEqual((self.source.reads, provider.finished), (0, [None]))
+        provider.now += 60  # The next check, already in another minute.
+        for _check in range(3):
+            self.runtime.tick()
+            self.settle()
+        self.assertEqual(self.source.reads, 1)
+
+    def test_a_refusal_that_takes_long_does_not_lose_the_time_of_the_agenda(self):
+        provider = self.asked_for('report')
+        self.agenda_now()
+        provider.taken_elsewhere, answer = True, provider.frequency_request
+        def slow(payload):
+            if payload['operation'] == 'take-collection': provider.now += 60
+            return answer(payload)
+        provider.frequency_request = slow
+        self.runtime.tick()
+        self.settle()
+        self.runtime.tick()
+        self.settle()
+        self.assertEqual(self.source.reads, 1)
+
+    def test_a_failure_of_this_computer_never_holds_the_operation(self):
+        # The signature of a request may fail in Windows itself: the agenda, the button and the
+        # updates would wait for a restart.
+        provider = self.asked_for('frequency')
+        answer = provider.frequency_request
+        def broken(payload):
+            if payload['operation'] == 'take-collection': raise DeviceKeyError('synthetic')
+            return answer(payload)
+        provider.frequency_request = broken
+        with self.assertRaises(DeviceKeyError): self.runtime.tick()
+        self.assertFalse(self.runtime._operation.locked())
+
+    def test_a_program_that_is_closing_puts_the_request_back(self):
+        for kind in ('frequency', 'report'):
+            with self.subTest(kind):
+                provider = self.asked_for(kind)
+                self.runtime._exiting = False
+                answer = provider.frequency_request
+                def closing(payload):
+                    if payload['operation'] == 'take-collection': self.runtime._exiting = True
+                    return answer(payload)
+                provider.frequency_request = closing
+                self.runtime.tick()
+                self.settle()
+                self.assertEqual((self.source.reads, provider.finished), (0, ['LEASE_BUSY']))
+
+    def test_the_end_is_told_again_when_the_network_fails(self):
+        provider = self.asked_for('frequency')
+        answer, failures = provider.frequency_request, [AccessDenied('ACCESS_UNAVAILABLE')]
+        def blip(payload):
+            if payload['operation'] == 'finish-collection' and failures: raise failures.pop()
+            return answer(payload)
+        provider.frequency_request = blip
+        with patch.object(run_scheduler, 'FINISH_RETRY_SECONDS', 0):
+            self.runtime.tick()
+            self.settle()
         self.assertEqual(provider.finished, [None])
+
+    def test_the_list_asked_for_goes_on_while_the_year_of_the_frequency_is_paused(self):
+        provider = self.asked_for('report')
+        provider.paused = True
+        self.runtime.collect_report = Mock()
+        self.runtime.tick()
+        self.settle()
+        self.runtime.collect_report.assert_called_once_with(_claimed=True)
+
+    def test_a_loop_whose_question_fails_goes_on(self):
+        class TwoCycles:
+            calls = 0
+            def wait(self, _seconds):
+                self.calls += 1
+                return self.calls > 2
+            def set(self): self.calls = 100
+        self.runtime._stop, self.runtime._quiet = TwoCycles(), lambda now: True
+        self.runtime._asked, self.runtime.tick = Mock(side_effect=[OSError(), True]), Mock()
+        self.runtime._loop()
+        self.runtime.tick.assert_called_once()
 
     def test_the_quiet_hours_ask_once_a_minute_and_only_a_yes_checks(self):
         provider = self.asked_for('frequency')
