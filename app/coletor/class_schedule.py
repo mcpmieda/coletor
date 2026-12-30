@@ -1,63 +1,61 @@
 """Observed weekly-grid adapter (Smecel "Grade de horários", owner decision 22/10/2026).
 
-One page holds every class: a block per class with its title, its Smecel id in the links and, once the
-school made its grid, a table of Monday to Friday by lesson position. Only the subject's full name is
-kept, exactly as the Smecel stores it ("LINGUA PORTUGUESA", no accent added); the teacher is never
-read; a free position ("VAGA") is left out. Anything that does not match the recognized structure
-rejects the whole page.
+Each class's grid is a table of Monday to Friday by lesson position, with the teachers of the class
+listed under it (owner decision 22/12/2026). The subject's full name is kept exactly as the Smecel
+stores it ("LINGUA PORTUGUESA", no accent added), and its teacher by the code each lesson carries; a
+free position ("VAGA") is left out. Anything that does not match the recognized structure rejects the
+whole reading.
 
-The page always shows the year the Smecel is in (with `?ano=` too, seen 26/12/2026). Which one that is
-comes from the classes in it, never from a year written on the page, which may change place (owner
-request 26/12/2026): the class ids are new every year, and the class list says those of the year read.
+grade.php proves the session and the school, but only shows the year the Smecel is in. It asks for each
+class's table by itself, by class and year (ajax/grade_turma.php), and so does this reading: the grid of
+a year still to begin is read as soon as the school publishes it (seen 27/12/2026).
 """
 import re
 from urllib.parse import parse_qsl, urlsplit
 
-from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL, OtherYear
+from .class_catalog import CONTEXT_JS, ORGANIZATION, SCHOOL
 from .class_selection import ORIGIN
 
 GRADE_PATH = "/sistema/escola/grade.php"
 WEEKDAYS = ("SEGUNDA", "TERÇA", "QUARTA", "QUINTA", "SEXTA")
-MAX_BLOCKS = 64
-MAX_SUBJECT = 120
+MAX_SUBJECT, MAX_TEACHER = 120, 200
 
-# The Smecel loads each class's table only when it comes into view (ajax/grade_turma.php, owner
-# report 23/10/2026: "as tabelas só carregam quando desce tudo"). Before reading, every block is
-# brought into view in turn and the page is given up to 30 s for all of them to arrive; the count
-# still loading is returned, and a page with any left is never read.
-SCHEDULE_LOAD_JS = """async () => {
-  const pending=()=>document.querySelectorAll('div.grade-turma .skeleton-loading-container').length;
-  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  for(const block of document.querySelectorAll('div.grade-turma')){
-    block.scrollIntoView({block:'center'});
-    await wait(150);
-  }
-  const started=Date.now();
-  while(pending()&&Date.now()-started<30000)await wait(250);
-  window.scrollTo(0,0);
-  return {pending:pending()};
-}"""
-
-SCHEDULE_JS = """() => {
-  // textContent, not innerText: on a narrow window the Smecel hides the full names (CSS), and
-  // innerText would read them as empty.
+# Two classes at a time, as the page itself asks: each table costs the Smecel a query per lesson.
+SCHEDULE_JS = """async ({year, classIds}) => {
   const norm=s=>(s||'').normalize('NFC').replace(/\\s+/g,' ').trim();
   const text=norm(document.body.innerText);
-  const blocks=[...document.querySelectorAll('div.grade-turma')];
-  if(blocks.length>MAX_BLOCKS)return {error:'schedule_too_large'};
-  return {url:location.href,password_form:!!document.querySelector('input[type=password]'),
-    CONTEXT_JS,
-    blocks:blocks.map(block=>{
-      const tables=block.querySelectorAll('table');
-      const table=tables.length===1?tables[0]:null;
-      return {title:norm(block.querySelector('h3')?.innerText),tables:tables.length,
-        links:[...block.querySelectorAll('a[href]')].map(a=>a.getAttribute('href')),
-        days:table?[...table.querySelectorAll('thead th')].slice(1).map(th=>norm(th.querySelector('span.ls-display-none-xs')?.textContent)):[],
-        rows:table?[...table.querySelectorAll('tbody tr')].map(tr=>[...tr.cells].map((td,i)=>i===0?{position:norm(td.innerText)}:{
-          free:!!td.querySelector('.ls-color-warning')&&norm(td.innerText)==='VAGA',
-          names:[...td.querySelectorAll('span.ls-display-none-xs')].map(s=>norm(s.textContent))})):[]};
-    })};
-}""".replace("MAX_BLOCKS", str(MAX_BLOCKS)).replace("CONTEXT_JS", CONTEXT_JS)
+  const page={url:location.href,password_form:!!document.querySelector('input[type=password]'),CONTEXT_JS,classes:{}};
+  // textContent, not innerText: this document is never laid out.
+  const read=html=>{
+    const block=new DOMParser().parseFromString(html,'text/html'),tables=block.querySelectorAll('table'),table=tables[0];
+    return {tables:tables.length,
+      days:table?[...table.querySelectorAll('thead th')].slice(1).map(th=>norm(th.querySelector('span.ls-display-none-xs')?.textContent)):[],
+      rows:table?[...table.querySelectorAll('tbody tr')].map(tr=>[...tr.cells].map((td,i)=>i===0?{position:norm(td.textContent)}:{
+        free:!!td.querySelector('.ls-color-warning')&&norm(td.textContent)==='VAGA',
+        names:[...td.querySelectorAll('span.ls-display-none-xs')].map(s=>norm(s.textContent)),
+        codes:[...td.querySelectorAll('b')].map(b=>norm(b.textContent))})):[],
+      teachers:[...block.querySelectorAll('.grade-turma__professores-lista li')].map(li=>{
+        const code=li.querySelector('strong');
+        const written=norm(code?.textContent);
+        code?.remove();
+        return {code:written,name:norm(li.textContent)};})};
+  };
+  const waiting=[...classIds];
+  let failed=null;
+  const next=async()=>{
+    while(waiting.length&&!failed){
+      const id=waiting.shift();
+      try{
+        const response=await fetch('ajax/grade_turma.php?turma='+id+'&ano='+year,{credentials:'same-origin',cache:'no-store'});
+        if(response.redirected)failed='schedule_unavailable';
+        else if(!response.ok)failed='network';
+        else page.classes[id]=read(await response.text());
+      }catch(error){failed='network';}
+    }
+  };
+  await Promise.all([next(),next()]);
+  return failed?{error:failed}:page;
+}""".replace("CONTEXT_JS", CONTEXT_JS)
 
 
 def grade_url():
@@ -72,68 +70,34 @@ def matches_grade(url):
     return parts.path == GRADE_PATH and not parts.fragment and not parse_qsl(parts.query, keep_blank_values=True)
 
 
-def _class_id(links):
-    """The block's Smecel class id, the same in every link that names a class (anotações, editar,
-    montagem); the frequency uses the same id (class_catalog's ct)."""
-    ids = set()
-    for href in links:
-        if not isinstance(href, str):
-            raise ValueError("Link da grade não reconhecido.")
-        for key, value in parse_qsl(urlsplit(href).query, keep_blank_values=True):
-            if key in {"turma", "c"}:
-                ids.add(value)
-    if len(ids) != 1 or not re.fullmatch(r"[1-9]\d{0,9}", next(iter(ids)), re.ASCII):
-        raise ValueError("A grade não identifica a turma de forma única.")
-    return next(iter(ids))
-
-
-def _block_class(block):
-    """The class of a block, or None for one with no grid that does not say whose it is: a class the
-    school has not made yet never holds back the ones already made."""
-    if type(block) is not dict or block.get("tables") not in (0, 1) or not isinstance(block.get("title"), str):
-        raise ValueError("Um bloco da grade não corresponde à estrutura reconhecida.")
-    try:
-        return _class_id(block.get("links") if type(block.get("links")) is list else [None])
-    except ValueError:
-        if block["tables"] == 0:
-            return None
-        raise
-
-
 def schedule_from_observation(value, class_ids):
-    """{class_id: {'title', 'lessons': [{'weekday' 1-5, 'slot' 1-6, 'subject'}]}} for every class whose
-    grid was already made. `class_ids`: the classes of the year read, as the class list has them; a page
-    with none of them is of another year. In a new year it comes with the classes and no lesson."""
+    """{class_id: {'lessons': [{'weekday' 1-5, 'slot' 1-6, 'subject'}], 'teachers': [{'subject',
+    'sourceId', 'name'}]}} for every class asked whose grid was already made: in a new year the school
+    makes them one at a time, and one without a lesson is left out."""
     if (type(value) is not dict or not matches_grade(value.get("url")) or value.get("password_form")
             or value.get("context_organization") is not True or value.get("context_school") is not True):
         raise ValueError(f"A grade não corresponde à escola reconhecida ({ORGANIZATION} / {SCHOOL}).")
-    blocks = value.get("blocks")
-    if type(blocks) is not list or not 1 <= len(blocks) <= MAX_BLOCKS:
-        raise ValueError("A grade está vazia ou fora do limite.")
-    grids, seen = {}, set()
-    for block in blocks:
-        class_id = _block_class(block)
-        if class_id is None:
-            continue
-        if class_id in seen:
-            raise ValueError("Turma repetida na grade.")
-        seen.add(class_id)
-        lessons = _block_lessons(block) if block["tables"] else []
-        if lessons:  # In a new year the school makes the grids one class at a time.
-            grids[class_id] = {"title": " ".join(block["title"].split()), "lessons": lessons}
-    if seen.isdisjoint(class_ids):
-        raise OtherYear("A grade é de outro ano letivo.")
+    classes = value.get("classes")
+    if type(classes) is not dict or set(classes) != set(class_ids):
+        raise ValueError("A grade não trouxe as turmas pedidas.")
+    grids = {}
+    for class_id, block in classes.items():
+        if type(block) is not dict or block.get("tables") not in (0, 1):
+            raise ValueError("Uma turma da grade não corresponde à estrutura reconhecida.")
+        lessons, teachers = _block_lessons(block) if block["tables"] else ([], [])
+        if lessons:
+            grids[class_id] = {"lessons": lessons, "teachers": teachers}
     return grids
 
 
 def _block_lessons(block):
-    """[{'weekday', 'slot', 'subject'}] of one class's table, free positions left out."""
+    """The lessons of one class's table, free positions left out, and who teaches each subject."""
     if block.get("days") != list(WEEKDAYS):
         raise ValueError("Os dias da grade não são segunda a sexta.")
     rows = block.get("rows")
     if type(rows) is not list or not 1 <= len(rows) <= 6:
         raise ValueError("As aulas da grade não estão entre a 1ª e a 6ª.")
-    lessons = []
+    names, lessons, taught = _teacher_names(block), [], set()
     for slot, row in enumerate(rows, start=1):
         if (type(row) is not list or len(row) != 6 or type(row[0]) is not dict
                 or row[0].get("position") != str(slot)):
@@ -142,7 +106,27 @@ def _block_lessons(block):
             subject = _cell_subject(cell)
             if subject is not None:
                 lessons.append({"weekday": weekday, "slot": slot, "subject": subject})
-    return lessons
+                taught.update((subject, code) for code in _cell_codes(cell, names))
+    return lessons, [{"subject": subject, "sourceId": code, "name": names[code]} for subject, code in sorted(taught)]
+
+
+def _teacher_names(block):
+    """{code: name} of the teachers listed under the table."""
+    listed = block.get("teachers")
+    names = {t["code"]: t["name"] for t in listed} if type(listed) is list else None
+    if (names is None or len(names) != len(listed)
+            or not all(re.fullmatch(r"[1-9]\d{0,9}", code, re.ASCII) and 1 <= len(name) <= MAX_TEACHER
+                       for code, name in names.items())):
+        raise ValueError("Os professores da grade não correspondem à estrutura reconhecida.")
+    return names
+
+
+def _cell_codes(cell, names):
+    """The codes of who teaches the lesson; none while the subject has no teacher."""
+    codes = cell.get("codes")
+    if type(codes) is not list or not set(codes) <= set(names):
+        raise ValueError("Uma aula da grade tem um professor que a turma não lista.")
+    return codes
 
 
 def _cell_subject(cell):

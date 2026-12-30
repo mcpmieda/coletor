@@ -1,6 +1,6 @@
 """What this computer last sent, to skip a send when nothing changed (owner decision 22/10/2026).
 
-The hashes are the Ecossistema's own (frequencyContentHashV2 and frequencyScheduleHashV2 in
+The diary's hash is the Ecossistema's own (frequencyContentHashV2 in
 shared/attendance-contracts/frequency-v2.ts): canonical JSON, SHA-256, base64url without padding.
 The same reference values are pinned on both sides (tests/attendance/content-hash-v2.test.ts there,
 tests/test_local_copy.py here). The local copy only decides whether to try the short message; the
@@ -29,13 +29,6 @@ def payload_hash(value):
 def content_hash(payload):
     """frequencyContentHashV2 of a `collect` payload: the class's diary, not when or by whom it was read."""
     return payload_hash({field: payload[field] for field in CONTENT_FIELDS})
-
-
-def schedule_hash(item):
-    """frequencyScheduleHashV2 of one class's weekly grid; the lessons' order does not matter."""
-    lessons = sorted(item['lessons'], key=lambda lesson: (lesson['weekday'], lesson['slot']))
-    return payload_hash({'classId': item['classId'], 'sourceClassId': item['sourceClassId'],
-                         'sourceClassLabel': item['sourceClassLabel'], 'lessons': lessons})
 
 
 def unchanged_payload(payload, digest, request_id):

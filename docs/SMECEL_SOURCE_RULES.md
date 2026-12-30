@@ -77,3 +77,12 @@ O Smecel passou a exibir o **X azul** ("falta com motivo informado (não abona)"
 O Smecel mostra **6 posições com ponto em todos os dias letivos**, mas em 2026 a 6ª aula só existe às **terças e quintas**, em todas as 15 turmas. No banco havia 0 marcas na 6ª posição de qualquer segunda, quarta ou sexta, e 3.788 dias de aluno com falta da 1ª à 5ª e a 6ª "sem falta". Contar essa posição somava 3 aulas inexistentes por semana: em outubro, o total por aluno ia de ~60 para ~66 e o número de alunos abaixo de 75% caía de 43 para 29.
 
 Regra do coletor (`lessons_per_day`, leitor `smecel-annual-v3`): uma posição só deixa de ser aula com **prova direta**. Nesse dia, ou no mesmo dia da semana até 4 semanas antes ou depois, algum aluno precisa ter faltado em todas as aulas anteriores a ela (pelo menos 4, contadas desde a 1ª) e não nela, e nenhum aluno da turma pode ter marca nela. Posição com qualquer marca sempre conta. Um dia sem nenhuma marca no seu dia da semana por perto usa o tamanho de dia mais comum da turma. Mudança de grade ao longo do ano é seguida pela janela de 4 semanas. Nada é configurado à mão.
+
+## Atualização de 27/12/2026: grade de horários e professores
+
+Lido no Smecel sem gravar nada; aqui só formatos e contagens.
+
+- `grade.php` mostra só o ano em que o Smecel está, mas pede a tabela de cada turma em `ajax/grade_turma.php?turma=<ct>&ano=<ano>`, que responde também pelo ano seguinte: as 12 turmas regulares de 2027 já respondiam em dezembro de 2026. O Coletor pede direto, duas por vez, como a própria página faz. As 15 turmas de 2026 levaram 0,7 s.
+- Célula com aula: a matéria em `span.ls-display-none-xs` e, entre parênteses, o código do professor em `<b>`. Aula vaga: "VAGA", em `.ls-color-warning`, sem código.
+- Embaixo da tabela, `.grade-turma__professores-lista li` traz `<strong>código</strong>` e o nome. Em 2026 todos os códigos das células estavam na lista, cada matéria tinha um professor só e nenhuma pessoa tinha dois códigos.
+- Grade ainda não publicada: a tabela vem inteira, com as 30 posições vagas e a lista de professores vazia. Não é enviada.

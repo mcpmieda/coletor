@@ -113,7 +113,7 @@ class Source:
         return {'selected_class_ids': [str(13000 + i) for i in self.classes], 'unavailable_class_ids': [], 'catalog': {'scope': {'year': 2026},
                 'classes': [{'class_id': str(13000 + i), 'year': 2026, 'name': f'TURMA SINTETICA {i}', 'shift': 'matutino'} for i in self.classes]}}
     def operational_capture(self, class_id): return preview(int(class_id) - 13000)
-    def operational_schedule(self, class_ids): return {}
+    def operational_schedule(self, year, class_ids): return {}
     def operational_incidents(self, year): return {'complete': True, 'students': []}
     def preserve_and_close(self, storage): pass
     def remember_if_ready(self, storage): pass

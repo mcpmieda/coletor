@@ -75,7 +75,7 @@ class YearsSource(base.Source):
     def __init__(self):
         super().__init__()
         self.catalogs, self.reports, self.on_report = [], [], {}
-        self.smecel_year, self.grids, self.grid_reads = 2026, {}, 0  # What grade.php shows.
+        self.grids, self.grid_reads = {}, []
 
     def operational_catalog(self, storage, year):
         self.catalogs.append(year)
@@ -94,9 +94,8 @@ class YearsSource(base.Source):
         source_id, _, name = CLASSES[year]
         return [{'class_id': source_id, 'year': year, 'name': name, 'shift': 'matutino'}]
 
-    def operational_schedule(self, class_ids):
-        self.grid_reads += 1
-        if CLASSES[self.smecel_year][0] not in class_ids: raise SessionError('SOURCE_READ_FAILED', OtherYear.reason)
+    def operational_schedule(self, year, class_ids):
+        self.grid_reads.append((year, class_ids))
         return self.grids
 
     def operational_student_report(self, year):
@@ -240,16 +239,19 @@ class SchoolYearsTests(unittest.TestCase):
     def test_the_grid_of_the_new_year_goes_with_its_list_before_the_classes_begin(self):
         sent = lambda: [r for r in self.provider.requests if r['operation'] == 'schedule-collect']
         steps = lambda: [(e['sent'], e['code']) for e in self.facts('schedule-sent')]
-        # The Smecel still shows 2026: a wait, said as such, and nothing goes.
+        # The class list still comes of 2026: a wait, said as such, and nothing goes.
+        listed = self.source.operational_year_classes
+        def other(year): raise SessionError('SOURCE_READ_FAILED', OtherYear.reason)
+        self.source.operational_year_classes = other
         self.assertIsNone(self.runtime.collect_report()['report']['code'])
         self.assertEqual((sent(), steps(), self.facts('failure'), self.finished), ([], [(0, 'SOURCE_OTHER_YEAR')], [], [False]))
-        # It turned, and the school made no grid yet: nothing goes.
-        self.source.smecel_year = 2027
+        # The year's own classes are asked for, and the school made no grid yet: nothing goes.
+        self.source.operational_year_classes = listed
         self.runtime.collect_report()
-        self.assertEqual((sent(), len(steps())), ([], 1))
+        self.assertEqual((sent(), len(steps()), self.source.grid_reads), ([], 1, [(2027, {'14441'})]))
         # The first grid goes in the year's own concession; read at most once an hour.
         lessons = [{'weekday': 1, 'slot': 1, 'subject': 'DISCIPLINA'}]
-        self.source.grids = {'14441': {'title': '6A', 'lessons': lessons}}
+        self.source.grids = {'14441': {'lessons': lessons, 'teachers': []}}
         self.runtime.collect_report()
         self.assertEqual(sent(), [])
         self.provider.now += 3600
@@ -257,7 +259,7 @@ class SchoolYearsTests(unittest.TestCase):
         self.assertEqual([(r['academicYear'], r['classes'][0]['classId'], r['classes'][0]['lessons']) for r in sent()], [(2027, 20, lessons)])
         # The same one again is only read; a changed one goes.
         for subject, count in (('DISCIPLINA', 1), ('OUTRA', 2)):
-            self.source.grids = {'14441': {'title': '6A', 'lessons': [{**lessons[0], 'subject': subject}]}}
+            self.source.grids = {'14441': {'lessons': [{**lessons[0], 'subject': subject}], 'teachers': []}}
             self.provider.now += 3600
             self.runtime.collect_report()
             self.assertEqual(len(sent()), count)
@@ -266,7 +268,7 @@ class SchoolYearsTests(unittest.TestCase):
     def test_the_grid_of_a_year_read_by_the_frequency_does_not_go_with_the_list(self):
         self.provider.years = {2026: [True, 'agenda']}
         self.runtime.collect_report()
-        self.assertEqual((self.source.reports, self.source.grid_reads), ([2026], 0))
+        self.assertEqual((self.source.reports, self.source.grid_reads), ([2026], []))
 
     # ---- the year the frequency works in
 
@@ -343,12 +345,11 @@ class SchoolYearsTests(unittest.TestCase):
         self.runtime.collect()
         self.assertEqual(len(self.facts('failure')), 1)  # Said once, not at every time of the agenda.
 
-    def test_a_grid_or_an_incident_list_of_another_year_is_no_failed_step(self):
+    def test_an_incident_list_of_another_year_is_no_failed_step(self):
         def other(year): raise SessionError('SOURCE_READ_FAILED', OtherYear.reason)
-        self.source.operational_schedule = self.source.operational_incidents = other
+        self.source.operational_incidents = other
         self.assertEqual(self.runtime.collect()['state'], 'ready')
-        self.assertEqual([(e['kind'], e['code'], e['sent']) for e in self.facts('schedule-sent', 'incidents-sent')],
-                         [('schedule-sent', 'SOURCE_OTHER_YEAR', 0), ('incidents-sent', 'SOURCE_OTHER_YEAR', 0)])
+        self.assertEqual([(e['code'], e['sent']) for e in self.facts('incidents-sent')], [('SOURCE_OTHER_YEAR', 0)])
         self.assertEqual(self.facts('failure'), [])
 
     def test_a_year_without_incidents_yet_sends_nothing(self):
